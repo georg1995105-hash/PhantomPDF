@@ -60,27 +60,14 @@ private fun suggestCorners(source:Bitmap):List<Offset> {
         val gray=IntArray(width*height)
         image.getPixels(gray,0,width,0,0,width,height)
         for(i in gray.indices){val c=gray[i];gray[i]=(((c shr 16) and 255)*30+((c shr 8) and 255)*59+(c and 255)*11)/100}
-        val sorted=gray.sorted()
-        val dark=sorted[sorted.size/8];val light=sorted[sorted.size*7/8]
-        if(light-dark<45)return fallback
-        val threshold=(dark+light)/2
-        val points=ArrayList<Offset>()
-        for(y in 2 until height-2) for(x in 2 until width-2) {
-            if(gray[y*width+x]>=threshold && gray[y*width+x-1]>=threshold && gray[y*width+x+1]>=threshold &&
-                gray[(y-1)*width+x]>=threshold && gray[(y+1)*width+x]>=threshold) points.add(Offset(x.toFloat()/width,y.toFloat()/height))
-        }
-        if(points.size<gray.size/6 || points.size>gray.size*.9)return fallback
-        val tl=points.minByOrNull{it.x+it.y}?:return fallback
-        val tr=points.maxByOrNull{it.x-it.y}?:return fallback
-        val br=points.maxByOrNull{it.x+it.y}?:return fallback
-        val bl=points.minByOrNull{it.x-it.y}?:return fallback
-        if((tr-tl).getDistance()<.35f||(bl-tl).getDistance()<.35f||(br-tr).getDistance()<.35f||(br-bl).getDistance()<.35f)return fallback
-        return listOf(tl,tr,br,bl)
+        return detectDocument(gray,width,height,false)?.corners?.map{Offset(it.x,it.y)} ?: fallback
     } finally {if(image!==source)image.recycle()}
 }
 
 private fun correctScan(source: Bitmap, corners: List<Offset>, mode: String, rotation: Int): Bitmap {
     val points=corners.map { Offset(it.x*source.width,it.y*source.height) }
+    val cross=points.indices.map {i -> val a=points[(i+1)%4]-points[i];val b=points[(i+2)%4]-points[(i+1)%4];a.x*b.y-a.y*b.x}
+    require(cross.all{it>0}||cross.all{it<0}){"Некорректные углы"}
     val w=max((points[1]-points[0]).getDistance(),(points[2]-points[3]).getDistance()).roundToInt().coerceIn(1,2400)
     val h=max((points[3]-points[0]).getDistance(),(points[2]-points[1]).getDistance()).roundToInt().coerceIn(1,2400)
     val src=points.flatMap { listOf(it.x,it.y) }.toFloatArray()
@@ -90,6 +77,26 @@ private fun correctScan(source: Bitmap, corners: List<Offset>, mode: String, rot
     val result=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
     AndroidCanvas(result).apply { drawColor(android.graphics.Color.WHITE);drawBitmap(source,transform,Paint(Paint.FILTER_BITMAP_FLAG)) }
     if(mode!="Оригинал") {
+        // Estimate the background from bright samples in small tiles; normalize
+        // uneven illumination without blurring character edges.
+        val tiles=12
+        val background=FloatArray(tiles*tiles)
+        fun gray(c:Int)=(((c shr 16) and 255)*30+((c shr 8) and 255)*59+(c and 255)*11)/100
+        for(ty in 0 until tiles)for(tx in 0 until tiles) {
+            val samples=ArrayList<Int>()
+            val x0=tx*w/tiles;val x1=((tx+1)*w/tiles).coerceAtLeast(x0+1).coerceAtMost(w)
+            val y0=ty*h/tiles;val y1=((ty+1)*h/tiles).coerceAtLeast(y0+1).coerceAtMost(h)
+            for(y in y0 until y1 step max(1,(y1-y0)/12))for(x in x0 until x1 step max(1,(x1-x0)/12))samples.add(gray(result.getPixel(x,y)))
+            samples.sort()
+            background[ty*tiles+tx]=(samples.getOrNull(samples.size*4/5)?:255).coerceIn(75,255).toFloat()
+        }
+        fun illumination(x:Int,y:Int):Float {
+            val gx=(x.toFloat()/w*tiles-.5f).coerceIn(0f,(tiles-1).toFloat())
+            val gy=(y.toFloat()/h*tiles-.5f).coerceIn(0f,(tiles-1).toFloat())
+            val x0=gx.toInt();val y0=gy.toInt();val x1=(x0+1).coerceAtMost(tiles-1);val y1=(y0+1).coerceAtMost(tiles-1)
+            val a=gx-x0;val b=gy-y0
+            return (background[y0*tiles+x0]*(1-a)+background[y0*tiles+x1]*a)*(1-b)+(background[y1*tiles+x0]*(1-a)+background[y1*tiles+x1]*a)*b
+        }
         val row=IntArray(w)
         for(y in 0 until h) {
             result.getPixels(row,0,w,0,y,w,1)
@@ -97,9 +104,10 @@ private fun correctScan(source: Bitmap, corners: List<Offset>, mode: String, rot
                 val c=row[x]
                 val r=(c shr 16) and 255; val g=(c shr 8) and 255; val b=c and 255
                 val gray=(r*30+g*59+b*11)/100
-                fun enhance(v:Int)=((v-128)*1.18f+145).roundToInt().coerceIn(0,255)
+                val light=illumination(x,y)
+                fun enhance(v:Int)=((v*245f/light-128)*1.12f+128).roundToInt().coerceIn(0,255)
                 row[x]=when(mode) {
-                    "Ч/Б" -> if(gray>155) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+                    "Ч/Б" -> if(enhance(gray)>165) android.graphics.Color.WHITE else android.graphics.Color.BLACK
                     "Авто" -> android.graphics.Color.rgb(enhance(gray),enhance(gray),enhance(gray))
                     else -> android.graphics.Color.rgb(enhance(r),enhance(g),enhance(b))
                 }
@@ -116,12 +124,15 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val directory=remember { File(context.cacheDir,"scanner").apply {mkdirs()} }
-    val pages=remember { mutableStateListOf<File>() }
+    var pagePaths by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val pages=remember { mutableStateListOf<File>().apply {addAll(pagePaths.map(::File).filter {it.isFile})} }
+    fun persistPages(){pagePaths=ArrayList(pages.map {it.path})}
     var liveCamera by rememberSaveable { mutableStateOf(false) }
     var pendingPath by rememberSaveable { mutableStateOf<String?>(null) }
     var source by remember { mutableStateOf<Bitmap?>(null) }
     var corners by remember { mutableStateOf(listOf(Offset(.03f,.03f),Offset(.97f,.03f),Offset(.97f,.97f),Offset(.03f,.97f))) }
-    var selected by remember { mutableIntStateOf(0) }
+    var selected by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(pages.size){selected=selected.coerceIn(0,pages.lastIndex.coerceAtLeast(0))}
     var mode by remember { mutableStateOf("Авто") }
     var rotation by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -177,7 +188,7 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
     }
     fun capture() {liveCamera=true}
     if(liveCamera) {
-        LiveDocumentCamera(directory,onBack={liveCamera=false},onFallback={liveCamera=false;if(androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)externalCapture() else error="Разрешите доступ к камере")},onCaptured={file ->
+        LiveDocumentCamera(directory,onBack={liveCamera=false},onFallback={liveCamera=false;if(androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)externalCapture() else error="Разрешите доступ к камере"},onCaptured={file ->
             liveCamera=false;busy=true
             scope.launch {
                 try {
@@ -190,7 +201,7 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
         })
         return
     }
-    fun close() { if(!busy){pages.forEach{it.delete()};source?.recycle();onClose()} }
+    fun close() { if(!busy){pages.forEach{it.delete()};source=null;onClose()} }
     BackHandler { close() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) { TextButton(onClick=::close,enabled=!busy){Text("‹")};Text(if(source!=null)"Обработка скана" else "Сканер документов",style=MaterialTheme.typography.titleLarge) }
@@ -209,7 +220,8 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
                         detectDragGestures(onDragStart={p -> corner=latestCorners.indices.minByOrNull { i -> (p-Offset(latestCorners[i].x*size.width,latestCorners[i].y*size.height)).getDistance() } ?: 0}) { change,delta ->
                             change.consume()
                             val old=latestCorners[corner]
-                            corners=latestCorners.toMutableList().apply {set(corner,Offset((old.x+delta.x/size.width).coerceIn(0f,1f),(old.y+delta.y/size.height).coerceIn(0f,1f)))}
+                            val inputSize=size
+                            corners=latestCorners.toMutableList().apply {set(corner,Offset((old.x+delta.x/inputSize.width).coerceIn(0f,1f),(old.y+delta.y/inputSize.height).coerceIn(0f,1f)))}
                         }
                     }) {
                         val pts=corners.map {Offset(it.x*size.width,it.y*size.height)}
@@ -228,7 +240,7 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
                             try { File.createTempFile("page-",".jpg",directory).also { f -> f.outputStream().use {check(corrected.compress(Bitmap.CompressFormat.JPEG,95,it))} } }
                             finally {corrected.recycle()}
                         }
-                        pages.add(file);selected=pages.lastIndex;source=null;image.recycle()
+                        pages.add(file);persistPages();selected=pages.lastIndex;source=null
                     } catch(e:Exception){error="Не удалось обработать страницу"}
                     finally {busy=false}
                 }
@@ -243,9 +255,9 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
             }
             LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {itemsIndexed(pages){i,_ -> FilterChip(i==selected,{selected=i},{Text("${i+1}")})}}
             if(pages.isNotEmpty()) Row {
-                TextButton(enabled=selected>0,onClick={val f=pages.removeAt(selected);pages.add(selected-1,f);selected--}){Text("←")}
-                TextButton(enabled=selected<pages.lastIndex,onClick={val f=pages.removeAt(selected);pages.add(selected+1,f);selected++}){Text("→")}
-                TextButton(onClick={pages.removeAt(selected).delete();selected=selected.coerceAtMost(pages.lastIndex).coerceAtLeast(0)}){Text("Удалить")}
+                TextButton(enabled=selected>0,onClick={val f=pages.removeAt(selected);pages.add(selected-1,f);persistPages();selected--}){Text("←")}
+                TextButton(enabled=selected<pages.lastIndex,onClick={val f=pages.removeAt(selected);pages.add(selected+1,f);persistPages();selected++}){Text("→")}
+                TextButton(onClick={pages.removeAt(selected).delete();persistPages();selected=selected.coerceAtMost(pages.lastIndex).coerceAtLeast(0)}){Text("Удалить")}
             }
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick=::capture,enabled=!busy,modifier=Modifier.weight(1f)){Text("+ Страница")}
@@ -274,16 +286,22 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
             try {
                 pdfFile=withContext(Dispatchers.IO) {
                     val f=File.createTempFile("scan-",".pdf",directory)
-                    PdfDocument().use { pdf ->
+                    val pdf=PdfDocument()
+                    try {
                         pages.forEachIndexed {i,file ->
-                            val bitmap=decodeScan(file)
+                            val decoded=decodeScan(file)
+                            val bitmap=if(!highQuality&&max(decoded.width,decoded.height)>1400) {
+                                val factor=1400f/max(decoded.width,decoded.height)
+                                Bitmap.createScaledBitmap(decoded,(decoded.width*factor).roundToInt().coerceAtLeast(1),(decoded.height*factor).roundToInt().coerceAtLeast(1),true).also{if(it!==decoded)decoded.recycle()}
+                            } else decoded
                             try {
                                 val page=pdf.startPage(PdfDocument.PageInfo.Builder(bitmap.width,bitmap.height,i+1).create())
                                 page.canvas.drawBitmap(bitmap,0f,0f,null);pdf.finishPage(page)
                             } finally {bitmap.recycle()}
                         }
                         f.outputStream().use{pdf.writeTo(it)}
-                    }
+                    } catch(e:Exception){f.delete();throw e}
+                    finally {pdf.close()}
                     f
                 }
                 val doc=store.import(FileProvider.getUriForFile(context,context.packageName+".updates",requireNotNull(pdfFile))).copy(name=name.trim().removeSuffix(".pdf")+".pdf")

@@ -98,11 +98,13 @@ class Store(private val context: Context) {
     fun saveNight(id: String, night: Boolean) { prefs.edit().putBoolean("night:$id",night).apply() }
     private fun load(): List<Document> = runCatching {
         val array = JSONArray(prefs.getString("docs", "[]"))
-        List(array.length()) { i ->
-            val o = array.getJSONObject(i); val m = o.getJSONArray("marks")
-            Document(o.getString("id"),o.getString("name"),o.getInt("page"),o.getInt("total"),
-                List(m.length()) { m.getInt(it) }.toSet(),o.getLong("opened"))
-        }.filter { file(it.id).isFile }
+        (0 until array.length()).mapNotNull { i -> runCatching {
+            val o = array.getJSONObject(i); val m = o.optJSONArray("marks") ?: JSONArray()
+            val id=o.getString("id")
+            require(id.matches(Regex("[a-f0-9]{64}")))
+            Document(id,o.getString("name"),o.optInt("page").coerceAtLeast(0),o.optInt("total").coerceAtLeast(0),
+                (0 until m.length()).mapNotNull { j -> m.optInt(j,-1).takeIf {it>=0} }.toSet(),o.optLong("opened"))
+        }.getOrNull() }.filter { file(it.id).isFile }
     }.getOrDefault(emptyList())
     private fun save() {
         val a = JSONArray()
@@ -124,7 +126,7 @@ class Store(private val context: Context) {
                 }
             } ?: error("Не удалось открыть файл")
             val id = hash.digest().joinToString("") { "%02x".format(it) }
-            val count = PdfRenderer(ParcelFileDescriptor.open(tmp,ParcelFileDescriptor.MODE_READ_ONLY)).use { it.pageCount }
+            val count = openRenderer(tmp).use { it.pageCount }
             require(count > 0) { "В документе нет страниц" }
             if (!file(id).exists()) check(tmp.renameTo(file(id))) { "Не удалось сохранить файл" }
             val previous = withContext(Dispatchers.Main) { documents.firstOrNull { it.id == id } }
@@ -134,8 +136,13 @@ class Store(private val context: Context) {
 }
 
 /** Lightweight renderer used only for the library preview thumbnails. */
+private fun openRenderer(file:File):PdfRenderer {
+    val descriptor=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)
+    return try {PdfRenderer(descriptor)} catch(e:Exception){descriptor.close();throw e}
+}
+
 class PdfPreviewSession(file: File) : AutoCloseable {
-    private val renderer = PdfRenderer(ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY))
+    private val renderer = openRenderer(file)
     private var closed = false
     val count = renderer.pageCount
     @Synchronized fun render(index: Int, requestedWidth: Int): Bitmap {
@@ -160,7 +167,7 @@ class PdfPreviewSession(file: File) : AutoCloseable {
 class PdfTextIndex(context: Context, file: File) : AutoCloseable {
     private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val core = PdfiumCore(context.applicationContext)
-    private val document = core.newDocument(descriptor)
+    private val document = try {core.newDocument(descriptor)} catch(e:Exception){descriptor.close();throw e}
     private var closed = false
     val count = core.getPageCount(document)
 
@@ -488,7 +495,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
         }
     }
     val activeIndex = textIndex
-    DisposableEffect(activeIndex) { onDispose { activeIndex?.close() } }
+    DisposableEffect(activeIndex) { onDispose { if(activeIndex!=null) CoroutineScope(Dispatchers.IO).launch {runCatching {activeIndex.close()}} } }
     LaunchedEffect(query, searching, textIndex) {
         searchResults = emptyList()
         val index = textIndex ?: return@LaunchedEffect

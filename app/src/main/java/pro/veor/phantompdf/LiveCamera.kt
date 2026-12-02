@@ -24,7 +24,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.concurrent.Executors
-import kotlin.math.abs
 
 private data class Detection(val corners:List<Offset>,val contrast:Int)
 
@@ -42,21 +41,10 @@ private fun detectFrame(frame:ImageProxy):Detection? {
         if(index>=buffer.limit())return null
         values[y*w+x]=buffer.get(index).toInt() and 255
     }
-    val sorted=values.sorted()
-    val low=sorted[sorted.size/8];val high=sorted[sorted.size*7/8]
-    if(high-low<55 || high<125)return null
-    val threshold=(low+high)/2
-    val points=ArrayList<Offset>()
-    for(y in 2 until h-2)for(x in 2 until w-2){
-        if(values[y*w+x]>=threshold&&values[y*w+x-1]>=threshold&&values[y*w+x+1]>=threshold&&values[(y-1)*w+x]>=threshold&&values[(y+1)*w+x]>=threshold)
-            points.add(Offset(x.toFloat()/w,y.toFloat()/h))
-    }
-    if(points.size<values.size/5||points.size>values.size*.85)return null
-    val corners=listOf(points.minByOrNull{it.x+it.y}?:return null,points.maxByOrNull{it.x-it.y}?:return null,points.maxByOrNull{it.x+it.y}?:return null,points.minByOrNull{it.x-it.y}?:return null)
-    if(corners.any{it.x<.05f||it.x>.95f||it.y<.05f||it.y>.95f})return null
-    if(corners.indices.any{(corners[it]-corners[(it+1)%4]).getDistance()<.35f})return null
+    val contour=detectDocument(values,w,h,true) ?: return null
+    val corners=contour.corners.map{Offset(it.x,it.y)}
     val rotated=corners.map {p -> when(frame.imageInfo.rotationDegrees){90->Offset(1-p.y,p.x);180->Offset(1-p.x,1-p.y);270->Offset(p.y,1-p.x);else->p}}
-    return Detection(rotated,high-low)
+    return Detection(rotated,contour.contrast)
 }
 
 @Composable
