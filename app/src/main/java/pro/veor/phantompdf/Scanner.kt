@@ -117,6 +117,7 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
     val scope=rememberCoroutineScope()
     val directory=remember { File(context.cacheDir,"scanner").apply {mkdirs()} }
     val pages=remember { mutableStateListOf<File>() }
+    var liveCamera by rememberSaveable { mutableStateOf(false) }
     var pendingPath by rememberSaveable { mutableStateOf<String?>(null) }
     var source by remember { mutableStateOf<Bitmap?>(null) }
     var corners by remember { mutableStateOf(listOf(Offset(.03f,.03f),Offset(.97f,.03f),Offset(.97f,.97f),Offset(.03f,.97f))) }
@@ -167,12 +168,27 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
             }
         } else file?.delete()
     }
-    fun capture() {
+    fun externalCapture() {
         try {
             val file=File.createTempFile("capture-",".jpg",directory)
             pendingPath=file.path
             camera.launch(FileProvider.getUriForFile(context,context.packageName+".updates",file))
         } catch(e:Exception){error="Камера недоступна";pendingPath?.let{File(it).delete()};pendingPath=null}
+    }
+    fun capture() {liveCamera=true}
+    if(liveCamera) {
+        LiveDocumentCamera(directory,onBack={liveCamera=false},onFallback={liveCamera=false;if(androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)externalCapture() else error="Разрешите доступ к камере")},onCaptured={file ->
+            liveCamera=false;busy=true
+            scope.launch {
+                try {
+                    val decoded=withContext(Dispatchers.IO){decodeScan(file)}
+                    corners=withContext(Dispatchers.IO){suggestCorners(decoded)};source=decoded;rotation=0
+                } catch(e:CancellationException){throw e}
+                catch(e:Exception){error="Не удалось прочитать снимок"}
+                finally {file.delete();busy=false}
+            }
+        })
+        return
     }
     fun close() { if(!busy){pages.forEach{it.delete()};source?.recycle();onClose()} }
     BackHandler { close() }

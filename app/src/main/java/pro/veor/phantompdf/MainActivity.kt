@@ -43,6 +43,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -88,6 +91,8 @@ class Store(private val context: Context) {
     }
     fun readerZoom(id: String) = prefs.getFloat("zoom:$id",1f)
     fun readerOffset(id: String) = prefs.getFloat("offset:$id",-1f)
+    fun readerRotation(id:String)=prefs.getInt("rotation:$id",0)
+    fun saveRotation(id:String,rotation:Int){prefs.edit().putInt("rotation:$id",rotation).apply()}
     fun readerNight(id: String) = prefs.getBoolean("night:$id",false)
     fun saveReader(id: String, zoom: Float, offset: Float) { prefs.edit().putFloat("zoom:$id",zoom).putFloat("offset:$id",offset).apply() }
     fun saveNight(id: String, night: Boolean) { prefs.edit().putBoolean("night:$id",night).apply() }
@@ -106,7 +111,7 @@ class Store(private val context: Context) {
         prefs.edit().putString("docs",a.toString()).apply()
     }
     fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
-    fun remove(d: Document) { prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("night:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
+    fun remove(d: Document) { prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
     suspend fun import(uri: Uri): Document = withContext(Dispatchers.IO) {
         val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: "Документ.pdf"
         val tmp = File.createTempFile("import-", ".tmp", dir)
@@ -432,6 +437,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
     var searchReady by remember { mutableStateOf(false) }
     var page by rememberSaveable { mutableIntStateOf(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1)) }
     var viewer by remember { mutableStateOf<PDFView?>(null) }
+    var rotation by rememberSaveable { mutableIntStateOf(store.readerRotation(doc.id)) }
     var night by rememberSaveable { mutableStateOf(store.readerNight(doc.id)) }
     var zoom by remember { mutableFloatStateOf(store.readerZoom(doc.id)) }
     DisposableEffect(doc.id) { onDispose { viewer?.let { store.saveReader(doc.id,it.zoom,it.positionOffset) } } }
@@ -520,7 +526,12 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
             key(colors.primary, colors.surface, colors.background) { AndroidView(
-                modifier=Modifier.fillMaxSize(),
+                modifier=Modifier.fillMaxSize().layout { measurable,constraints ->
+                    val w=constraints.maxWidth;val h=constraints.maxHeight
+                    val quarter=rotation%180!=0
+                    val result=measurable.measure(Constraints.fixed(if(quarter)h else w,if(quarter)w else h))
+                    layout(w,h){result.place((w-result.width)/2,(h-result.height)/2)}
+                }.graphicsLayer{rotationZ=rotation.toFloat()},
                 factory={ context ->
                     PDFView(context, null).also { pdf ->
                         pdf.setBackgroundColor(colors.background.toArgb())
@@ -593,6 +604,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
         TextButton(onClick={actions=false;markerDialog=true}) {Text("Выделить маркером")}
         TextButton(onClick={actions=false;recognizing=true}) {Text("Распознать текст")}
         TextButton(onClick={actions=false;exporting=true}) {Text("Сохранить как изображение")}
+        TextButton(onClick={actions=false;rotation=(rotation+90)%360;store.saveRotation(doc.id,rotation)}) {Text("Повернуть страницу")}
         TextButton(onClick={actions=false;night=!night;store.saveNight(doc.id,night);viewer?.setNightMode(night)}) {Text(if(night) "Дневной режим" else "Ночной режим")}
         TextButton(onClick={actions=false;rename=true}) {Text("Переименовать")}
         TextButton(onClick={actions=false;sharePdf(activityContext,store,doc)}) {Text("Поделиться PDF")}
