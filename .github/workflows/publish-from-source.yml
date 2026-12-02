@@ -57,8 +57,8 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SIGNING_BUNDLE"
-          SDKBT="$ANDROID_HOME/build-tools/35.0.0"
-          if [ ! -x "$SDKBT/apksigner" ]; then sdkmanager "build-tools;35.0.0"; fi
+          SDKBT="$ANDROID_HOME/build-tools/36.0.0"
+          if [ ! -x "$SDKBT/apksigner" ]; then sdkmanager "build-tools;36.0.0"; fi
           export SDKBT
           export SIGNING_BUNDLE
           python3 - <<'PY'
