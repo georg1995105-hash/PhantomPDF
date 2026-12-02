@@ -1,7 +1,5 @@
 name: Verify PDF development
 on:
-  push:
-    branches: ['work/pdf-2.0']
   workflow_dispatch:
 permissions:
   contents: read

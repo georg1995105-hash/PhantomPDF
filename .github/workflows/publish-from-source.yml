@@ -51,7 +51,12 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           chmod +x gradlew
-          ./gradlew --console=plain --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleRelease
+          set +e
+          ./gradlew --console=plain --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleRelease > "$RUNNER_TEMP/release-build.log" 2>&1
+          result=$?
+          grep -E '^e: |^w: |FAILURE:|^\* What went wrong:|Could not |error:|Lint found' "$RUNNER_TEMP/release-build.log" | tail -n 70 || true
+          tail -n 100 "$RUNNER_TEMP/release-build.log"
+          exit "$result"
       - name: Sign and verify APK
         env:
           SIGNING_BUNDLE: ${{ secrets.PHANTOM_PDF_SIGNING_BUNDLE }}
