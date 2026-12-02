@@ -1,0 +1,136 @@
+name: Build and publish Phantom PDF
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version name, for example 1.0.3
+        required: true
+        default: "1.0.3"
+        type: string
+      version_code:
+        description: Android versionCode
+        required: true
+        default: "4"
+        type: string
+      notes:
+        description: Release notes shown by the in-app updater
+        required: true
+        default: "Надёжное выделение и копирование текста прямо в PDF, поиск, поддержка Android 6+ и улучшенная адаптация для телефона и планшета."
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: phantom-pdf-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ inputs.version }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      NOTES: ${{ inputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Build release APK
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+      - name: Sign and verify APK
+        env:
+          SIGNING_BUNDLE: ${{ secrets.PHANTOM_PDF_SIGNING_BUNDLE }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGNING_BUNDLE"
+          SDKBT="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$SDKBT/apksigner" ]; then sdkmanager "build-tools;35.0.0"; fi
+          export SDKBT
+          export SIGNING_BUNDLE
+          python3 - <<'PY'
+          import base64, json, os
+          from pathlib import Path
+          bundle=json.loads(os.environ["SIGNING_BUNDLE"])
+          key=Path(os.environ["RUNNER_TEMP"])/"phantom-pdf-signing.p12"
+          key.write_bytes(base64.b64decode(bundle["keystore"]))
+          key.chmod(0o600)
+          PY
+          # Store credentials only in the masked runner environment.
+          eval "$(python3 - <<'PY'
+          import json, os
+          b=json.loads(os.environ["SIGNING_BUNDLE"])
+          print("PDF_KS_PASSWORD=" + b["password"])
+          print("PDF_KS_ALIAS=" + b["alias"])
+          PY
+          )"
+          echo "::add-mask::$PDF_KS_PASSWORD"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          APK="$RUNNER_TEMP/Phantom-PDF-$VERSION.apk"
+          "$SDKBT/zipalign" -P 16 -f 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+          "$SDKBT/apksigner" sign --ks "$RUNNER_TEMP/phantom-pdf-signing.p12" --ks-key-alias "$PDF_KS_ALIAS" --ks-pass env:PDF_KS_PASSWORD --key-pass env:PDF_KS_PASSWORD --out "$APK" "$RUNNER_TEMP/aligned.apk"
+          rm -f "$RUNNER_TEMP/phantom-pdf-signing.p12" "$RUNNER_TEMP/aligned.apk" "$APK.idsig"
+          "$SDKBT/apksigner" verify --verbose --print-certs "$APK"
+          "$SDKBT/apksigner" verify --print-certs "$APK" | grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
+          "$SDKBT/aapt" dump badging "$APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
+          echo "APK=$APK" >> "$GITHUB_ENV"
+      - name: Publish checked APK and OTA metadata to main
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$RUNNER_TEMP/release-main"
+          git clone --depth 1 --branch main "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RELEASE_DIR"
+          mkdir -p "$RELEASE_DIR/releases"
+          cp "$APK" "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk"
+          export RELEASE_DIR
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root=Path(os.environ["RELEASE_DIR"])
+          version=os.environ["VERSION"]
+          apk=root/"releases"/f"Phantom-PDF-{version}.apk"
+          metadata={
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": version,
+              "apkUrl": f"https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/{apk.name}",
+              "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
+              "size": apk.stat().st_size,
+              "notes": os.environ["NOTES"],
+          }
+          (root/"ota.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2)+"\n")
+          PY
+          git -C "$RELEASE_DIR" config user.name "github-actions[bot]"
+          git -C "$RELEASE_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$RELEASE_DIR" add "releases/Phantom-PDF-$VERSION.apk" ota.json
+          git -C "$RELEASE_DIR" commit -m "Publish Phantom PDF $VERSION"
+          git -C "$RELEASE_DIR" push origin main
+      - name: Create GitHub release
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$APK" --target main --title "Phantom PDF $VERSION" --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
+          fi
+      - name: Verify public OTA metadata
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            if curl -fsSL --max-time 20 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID-$attempt" | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["versionCode"]==int(os.environ["VERSION_CODE"])'; then exit 0; fi
+            sleep 5
+          done
+          echo "Public OTA metadata did not converge" >&2
+          exit 1

@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1050" viewBox="0 0 1600 1050">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101723"/><stop offset="1" stop-color="#1e2d44"/></linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#5d8fea"/><stop offset="1" stop-color="#9ec1ff"/></linearGradient>
+    <filter id="shadow"><feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#07101e" flood-opacity=".45"/></filter>
+    <style>
+      .h { font-family: Arial, sans-serif; font-weight: 700; fill: #f4f7fc; }
+      .t { font-family: Arial, sans-serif; fill: #b9c7dc; }
+      .m { font-family: Arial, sans-serif; fill: #7f92af; }
+      .dark { font-family: Arial, sans-serif; fill: #16233a; }
+    </style>
+  </defs>
+  <rect width="1600" height="1050" fill="url(#bg)"/>
+  <text x="80" y="78" class="h" font-size="34">Phantom PDF — направление дизайна</text>
+  <text x="80" y="112" class="t" font-size="18">Обложки документов, понятная навигация по страницам и спокойный интерфейс без лишних панелей</text>
+
+  <!-- Library tablet -->
+  <g filter="url(#shadow)">
+    <rect x="80" y="158" width="625" height="800" rx="34" fill="#111b2a" stroke="#324660" stroke-width="2"/>
+    <rect x="80" y="158" width="625" height="68" rx="34" fill="#182538"/>
+    <rect x="80" y="194" width="625" height="32" fill="#182538"/>
+  </g>
+  <text x="118" y="201" class="h" font-size="19" letter-spacing="2">PHANTOM</text><text x="118" y="224" class="t" font-size="17">PDF</text>
+  <rect x="517" y="178" width="145" height="34" rx="17" fill="#26364e"/><text x="539" y="200" class="t" font-size="15">Обновления</text>
+  <text x="118" y="280" class="h" font-size="31">Ваши документы</text>
+  <text x="118" y="310" class="t" font-size="16">На устройстве · без интернета</text>
+  <rect x="118" y="338" width="549" height="58" rx="17" fill="url(#blue)"/><text x="316" y="374" class="dark" font-size="18" font-weight="700">＋  Открыть PDF</text>
+  <text x="118" y="455" class="h" font-size="22">Недавние</text>
+  <rect x="118" y="477" width="549" height="48" rx="14" fill="#1c2a3d"/><text x="140" y="507" class="m" font-size="16">⌕   Найти документ</text>
+  <!-- cards -->
+  <g>
+    <rect x="118" y="550" width="263" height="340" rx="20" fill="#1a293b"/>
+    <rect x="133" y="566" width="233" height="205" rx="12" fill="#f7f5ed"/>
+    <rect x="147" y="582" width="108" height="8" rx="4" fill="#7288b2"/><rect x="147" y="602" width="187" height="5" rx="2" fill="#d3d7dd"/><rect x="147" y="616" width="170" height="5" rx="2" fill="#d3d7dd"/>
+    <rect x="147" y="642" width="80" height="72" rx="6" fill="#7da3c9"/><rect x="238" y="642" width="96" height="72" rx="6" fill="#d6ac70"/><rect x="147" y="725" width="187" height="13" rx="6" fill="#d9deea"/>
+    <text x="134" y="807" class="h" font-size="17">9 класс Задания.pdf</text><text x="134" y="835" class="t" font-size="14">Стр. 1 из 8   ·   сегодня</text>
+    <rect x="134" y="855" width="217" height="4" rx="2" fill="#2f4057"/><rect x="134" y="855" width="28" height="4" rx="2" fill="#82aaf4"/>
+  </g>
+  <g>
+    <rect x="404" y="550" width="263" height="340" rx="20" fill="#1a293b"/>
+    <rect x="419" y="566" width="233" height="205" rx="12" fill="#f4f2ec"/>
+    <rect x="436" y="585" width="200" height="105" rx="8" fill="#263c54"/><circle cx="535" cy="638" r="35" fill="#e4bd64"/><path d="M436 690 L490 640 L530 675 L579 620 L636 690Z" fill="#8fbd9d"/>
+    <rect x="436" y="713" width="158" height="6" rx="3" fill="#cbd1da"/><rect x="436" y="728" width="183" height="6" rx="3" fill="#cbd1da"/>
+    <text x="419" y="807" class="h" font-size="17">Путеводитель.pdf</text><text x="419" y="835" class="t" font-size="14">Стр. 14 из 42   ·   вчера</text>
+    <rect x="419" y="855" width="217" height="4" rx="2" fill="#2f4057"/><rect x="419" y="855" width="72" height="4" rx="2" fill="#82aaf4"/>
+  </g>
+  <text x="80" y="1000" class="t" font-size="16">Библиотека: первая страница становится обложкой — документы легче узнавать с первого взгляда.</text>
+
+  <!-- Reader tablet -->
+  <g filter="url(#shadow)">
+    <rect x="780" y="158" width="740" height="800" rx="34" fill="#101b2a" stroke="#324660" stroke-width="2"/>
+    <rect x="780" y="158" width="740" height="82" rx="34" fill="#182538"/>
+    <rect x="780" y="208" width="740" height="32" fill="#182538"/>
+    <rect x="780" y="240" width="740" height="650" fill="#0d1623"/>
+    <rect x="780" y="890" width="740" height="68" rx="0" fill="#182538"/>
+  </g>
+  <text x="812" y="206" class="t" font-size="17">‹ Назад</text><text x="900" y="197" class="h" font-size="20">9 класс Задания.pdf</text><text x="900" y="220" class="t" font-size="15">1 из 8</text>
+  <text x="1373" y="206" class="t" font-size="17">⌕ Поиск</text><text x="1474" y="206" class="t" font-size="21">☆</text>
+  <!-- thumbnails rail -->
+  <rect x="798" y="258" width="104" height="614" rx="14" fill="#172437"/>
+  <rect x="814" y="276" width="72" height="95" rx="7" fill="#e9e8e1" stroke="#9cbdf5" stroke-width="3"/><rect x="822" y="286" width="55" height="5" rx="2" fill="#7188b4"/><rect x="822" y="300" width="55" height="40" rx="3" fill="#d4d8dd"/><text x="845" y="359" class="dark" font-size="12">1</text>
+  <rect x="814" y="390" width="72" height="95" rx="7" fill="#dfdfd9"/><rect x="814" y="504" width="72" height="95" rx="7" fill="#dfdfd9"/><rect x="814" y="618" width="72" height="95" rx="7" fill="#dfdfd9"/><rect x="814" y="732" width="72" height="95" rx="7" fill="#dfdfd9"/>
+  <!-- PDF page -->
+  <rect x="942" y="264" width="536" height="588" rx="7" fill="#f8f8f4"/>
+  <text x="979" y="299" class="dark" font-size="12" font-weight="700">Муниципальный этап школьной олимпиады</text>
+  <rect x="979" y="315" width="445" height="5" rx="2" fill="#bdc2ca"/><rect x="979" y="327" width="406" height="5" rx="2" fill="#d0d4da"/><rect x="979" y="339" width="430" height="5" rx="2" fill="#d0d4da"/>
+  <rect x="979" y="374" width="462" height="126" rx="5" fill="#eef0f1" stroke="#dde0e4"/><rect x="994" y="391" width="430" height="14" rx="3" fill="#d7ddea"/><rect x="994" y="418" width="375" height="7" rx="3" fill="#d2d5da"/><rect x="994" y="440" width="402" height="7" rx="3" fill="#d2d5da"/><rect x="994" y="462" width="310" height="7" rx="3" fill="#d2d5da"/>
+  <text x="979" y="536" class="dark" font-size="13" font-weight="700">Задание 1</text><rect x="979" y="550" width="420" height="6" rx="3" fill="#cbd0d8"/><rect x="979" y="570" width="386" height="6" rx="3" fill="#d4d8de"/>
+  <rect x="979" y="605" width="115" height="150" rx="6" fill="#899fb9"/><rect x="1108" y="605" width="115" height="150" rx="6" fill="#c69c6a"/><rect x="1237" y="605" width="115" height="150" rx="6" fill="#707f95"/>
+  <rect x="979" y="775" width="409" height="7" rx="3" fill="#d1d5db"/><rect x="979" y="793" width="450" height="7" rx="3" fill="#d1d5db"/>
+  <!-- lower reader controls -->
+  <text x="836" y="933" class="t" font-size="24">−</text><text x="920" y="933" class="h" font-size="17">100%</text><rect x="1015" y="924" width="220" height="5" rx="3" fill="#41546f"/><rect x="1015" y="924" width="29" height="5" rx="3" fill="#98baff"/><circle cx="1044" cy="926" r="8" fill="#c6d8ff"/><text x="1280" y="933" class="h" font-size="17">Стр. 1</text><text x="1440" y="935" class="t" font-size="27">☆</text>
+  <text x="780" y="1000" class="t" font-size="16">Планшет: выдвижная лента миниатюр, ползунок страницы и те же привычные жесты чтения.</text>
+</svg>

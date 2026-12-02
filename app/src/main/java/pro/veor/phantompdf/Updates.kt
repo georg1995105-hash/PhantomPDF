@@ -1,0 +1,219 @@
+package pro.veor.phantompdf
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+private const val BASE = "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/"
+private const val MAX_APK_BYTES = 64L * 1024 * 1024
+
+data class UpdateInfo(val code: Long, val name: String, val url: String, val sha: String, val bytes: Long, val notes: String)
+
+class UpdateFileProvider : FileProvider()
+
+class Updates(private val context: Context) {
+    private val pm = context.packageManager
+    private val installed = packageInfo(context.packageName)
+    val installedName = installed.versionName ?: "1.0"
+    val installedCode = installed.versionCodeCompat()
+    private val prefs = context.getSharedPreferences("updates",Context.MODE_PRIVATE)
+    fun shouldAutoCheck(): Boolean = System.currentTimeMillis()-prefs.getLong("last_auto",0L)>12*60*60*1000L
+    fun markAutoCheck() { prefs.edit().putLong("last_auto",System.currentTimeMillis()).apply() }
+
+    @Suppress("DEPRECATION")
+    private fun packageInfo(packageName: String): android.content.pm.PackageInfo = when {
+        Build.VERSION.SDK_INT >= 33 -> pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        Build.VERSION.SDK_INT >= 28 -> pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        else -> pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+    }
+    @Suppress("DEPRECATION")
+    private fun archiveInfo(path: String): android.content.pm.PackageInfo? = when {
+        Build.VERSION.SDK_INT >= 33 -> pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        Build.VERSION.SDK_INT >= 28 -> pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES)
+        else -> pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES)
+    }
+    @Suppress("DEPRECATION")
+    private fun android.content.pm.PackageInfo.versionCodeCompat(): Long =
+        if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
+
+    private fun connection(url: String): HttpURLConnection {
+        require(url.startsWith(BASE)) { "Недопустимый адрес обновления" }
+        val c=URL(url).openConnection() as HttpURLConnection
+        c.instanceFollowRedirects=false
+        c.connectTimeout=10000
+        c.readTimeout=20000
+        c.useCaches=false
+        c.setRequestProperty("User-Agent","PhantomPDF/$installedName")
+        c.setRequestProperty("Cache-Control","no-cache")
+        return c
+    }
+    suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
+        val c=connection(BASE+"ota.json?check="+System.currentTimeMillis()/60000L)
+        try {
+            check(c.responseCode==200) { "Сервер обновлений недоступен" }
+            val raw=c.inputStream.use { input ->
+                val output=java.io.ByteArrayOutputStream()
+                val buffer=ByteArray(4096)
+                while(output.size()<=65536) {
+                    val n=input.read(buffer)
+                    if(n<0) break
+                    output.write(buffer,0,n)
+                }
+                output.toByteArray()
+            }
+            require(raw.size<=65536)
+            val o=JSONObject(raw.toString(Charsets.UTF_8))
+            val code=o.getLong("versionCode")
+            if(code<=installedCode) return@withContext null
+            val name=o.getString("versionName")
+            require(name.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
+            val url=o.getString("apkUrl")
+            val sha=o.getString("sha256").lowercase()
+            val size=o.getLong("size")
+            require(url==BASE+"releases/Phantom-PDF-$name.apk")
+            require(sha.matches(Regex("[a-f0-9]{64}")) && size in 1..MAX_APK_BYTES)
+            UpdateInfo(code,name,url,sha,size,o.optString("notes","").take(4000))
+        } finally { c.disconnect() }
+    }
+    @Suppress("DEPRECATION")
+    private fun signatures(info: android.content.pm.PackageInfo): Set<String> =
+        (if(Build.VERSION.SDK_INT>=28) info.signingInfo?.apkContentsSigners?.toList() else info.signatures?.toList()).orEmpty().map { sign ->
+            MessageDigest.getInstance("SHA-256").digest(sign.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+
+    suspend fun download(info: UpdateInfo, progress: (Float)->Unit): File = withContext(Dispatchers.IO) {
+        require(info.code>installedCode)
+        val dir=File(context.cacheDir,"updates").apply { mkdirs() }
+        val temp=File.createTempFile("download-", ".apk",dir)
+        val final=File(dir,"Phantom-PDF-${info.name}.apk")
+        val digest=MessageDigest.getInstance("SHA-256")
+        val c=connection(info.url)
+        try {
+            check(c.responseCode==200) { "Не удалось скачать обновление" }
+            val length=c.contentLengthLong
+            require(length<0 || length==info.bytes) { "Неверный размер APK" }
+            var received=0L
+            c.inputStream.use { input ->
+                temp.outputStream().use { output ->
+                    val buffer=ByteArray(65536)
+                    while(true) {
+                        ensureActive()
+                        val n=input.read(buffer)
+                        if(n<0)break
+                        received+=n
+                        require(received<=info.bytes) { "Неверный размер APK" }
+                        output.write(buffer,0,n);digest.update(buffer,0,n)
+                        withContext(Dispatchers.Main) { progress(received.toFloat()/info.bytes) }
+                    }
+                }
+            }
+            require(received==info.bytes && digest.digest().joinToString(""){"%02x".format(it)}==info.sha) { "Контрольная сумма не совпала" }
+            val packageInfo=archiveInfo(temp.absolutePath) ?: error("Неверный APK")
+            require(packageInfo.packageName==context.packageName && packageInfo.versionCodeCompat()==info.code) { "Неверный пакет обновления" }
+            val expected=signatures(installed)
+            require(expected.isNotEmpty() && signatures(packageInfo)==expected) { "Подпись обновления не совпала" }
+            if(final.exists())check(final.delete())
+            check(temp.renameTo(final))
+            dir.listFiles()?.filter { it!=final && it.extension=="apk" }?.forEach{it.delete()}
+            final
+        } finally { temp.delete();c.disconnect() }
+    }
+    fun install(file: File): Boolean {
+        if(!pm.canRequestPackageInstalls()) {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return false
+        }
+        val uri=FileProvider.getUriForFile(context,context.packageName+".updates",file)
+        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        return true
+    }
+}
+
+@Composable
+fun UpdateControls() {
+    val context=LocalContext.current
+    val updater=remember { Updates(context) }
+    val scope=rememberCoroutineScope()
+    var available by remember { mutableStateOf<UpdateInfo?>(null) }
+    var status by remember { mutableStateOf("") }
+    var dialog by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(-1f) }
+    var downloaded by remember { mutableStateOf<File?>(null) }
+
+    fun checkNow() {
+        if(busy)return
+        busy=true;progress=-1f;status="Проверяем обновления…"
+        scope.launch {
+            try {
+                available=updater.check()
+                status=if(available==null) "У вас последняя версия" else "Доступна версия ${available?.name}"
+            } catch(e: CancellationException){throw e}
+            catch(e:Exception){status="Не удалось проверить обновления. Повторите позже."}
+            finally {busy=false}
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if(updater.shouldAutoCheck()){updater.markAutoCheck();checkNow()}
+    }
+    if(available!=null) Button(onClick={dialog=true}) { Text("Обновить") }
+    else OutlinedButton(onClick={dialog=true;checkNow()}) { Text("Обновления",style=MaterialTheme.typography.labelMedium) }
+
+    if(dialog) AlertDialog(
+        onDismissRequest={if(!busy)dialog=false},
+        title={Text("Обновления Phantom PDF")},
+        text={
+            Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Text("Установлено: ${updater.installedName}",style=MaterialTheme.typography.bodyMedium)
+                Text(status.ifBlank { "Проверить наличие новой версии" })
+                available?.notes?.takeIf{it.isNotBlank()}?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
+                if(busy) {
+                    if(progress>=0f) {
+                        LinearProgressIndicator(progress={progress.coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth())
+                        Text("${(progress*100).toInt()}%")
+                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton={
+            TextButton(enabled=!busy,onClick={
+                val file=downloaded
+                val info=available
+                if(file!=null && file.isFile) {
+                    try { status=if(updater.install(file)) "Подтвердите установку в Android" else "Разрешите установку из Phantom PDF, затем нажмите «Установить»" }
+                    catch(e:Exception){status="Не удалось запустить установку"}
+                } else if(info!=null){
+                    downloaded=null
+                    busy=true;progress=0f;status="Скачиваем обновление…"
+                    scope.launch {
+                        try {
+                            downloaded=updater.download(info){progress=it}
+                            status="Обновление проверено и готово к установке"
+                        } catch(e:CancellationException){throw e}
+                        catch(e:Exception){status="Не удалось скачать или проверить APK. Повторите позже."}
+                        finally{busy=false;progress=-1f}
+                    }
+                } else checkNow()
+            }){Text(if(downloaded!=null)"Установить" else if(available!=null)"Скачать" else "Проверить")}
+        },
+        dismissButton={TextButton(enabled=!busy,onClick={dialog=false}){Text("Закрыть")}}
+    )
+}

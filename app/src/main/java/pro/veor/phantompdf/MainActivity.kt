@@ -1,0 +1,391 @@
+package pro.veor.phantompdf
+
+import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.infomaniak.lib.pdfview.PDFView
+import com.infomaniak.lib.pdfview.util.FitPolicy
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import kotlin.math.roundToInt
+
+data class Document(val id: String, val name: String, val page: Int = 0, val total: Int = 0,
+                    val marks: Set<Int> = emptySet(), val opened: Long = System.currentTimeMillis())
+
+class Store(private val context: Context) {
+    private val prefs = context.getSharedPreferences("pdf", Context.MODE_PRIVATE)
+    private val dir = File(context.filesDir, "documents").apply { mkdirs() }
+    var documents by mutableStateOf(load()); private set
+    var theme by mutableStateOf((prefs.getString("theme","system") ?: "system").let { if(it == "dark") "navy" else it }); private set
+    fun setThemeMode(value: String) { theme = value; prefs.edit().putString("theme",value).apply() }
+    fun file(id: String) = File(dir, "$id.pdf")
+    private fun load(): List<Document> = runCatching {
+        val array = JSONArray(prefs.getString("docs", "[]"))
+        List(array.length()) { i ->
+            val o = array.getJSONObject(i); val m = o.getJSONArray("marks")
+            Document(o.getString("id"),o.getString("name"),o.getInt("page"),o.getInt("total"),
+                List(m.length()) { m.getInt(it) }.toSet(),o.getLong("opened"))
+        }.filter { file(it.id).isFile }
+    }.getOrDefault(emptyList())
+    private fun save() {
+        val a = JSONArray()
+        documents.forEach { d -> a.put(JSONObject().put("id",d.id).put("name",d.name).put("page",d.page)
+            .put("total",d.total).put("marks",JSONArray(d.marks.sorted())).put("opened",d.opened)) }
+        prefs.edit().putString("docs",a.toString()).apply()
+    }
+    fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
+    fun remove(d: Document) { documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
+    suspend fun import(uri: Uri): Document = withContext(Dispatchers.IO) {
+        val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: "Документ.pdf"
+        val tmp = File.createTempFile("import-", ".tmp", dir)
+        try {
+            val hash = MessageDigest.getInstance("SHA-256")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { output ->
+                    val buf = ByteArray(65536)
+                    while (true) { ensureActive(); val n = input.read(buf); if(n < 0) break; output.write(buf,0,n); hash.update(buf,0,n) }
+                }
+            } ?: error("Не удалось открыть файл")
+            val id = hash.digest().joinToString("") { "%02x".format(it) }
+            val count = PdfRenderer(ParcelFileDescriptor.open(tmp,ParcelFileDescriptor.MODE_READ_ONLY)).use { it.pageCount }
+            require(count > 0) { "В документе нет страниц" }
+            if (!file(id).exists()) check(tmp.renameTo(file(id))) { "Не удалось сохранить файл" }
+            val previous = withContext(Dispatchers.Main) { documents.firstOrNull { it.id == id } }
+            (previous ?: Document(id,name,total=count)).copy(opened=System.currentTimeMillis())
+        } finally { tmp.delete() }
+    }
+}
+
+/** Lightweight renderer used only for the library preview thumbnails. */
+class PdfPreviewSession(file: File) : AutoCloseable {
+    private val renderer = PdfRenderer(ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY))
+    private var closed = false
+    val count = renderer.pageCount
+    @Synchronized fun render(index: Int, requestedWidth: Int): Bitmap {
+        check(!closed)
+        return renderer.openPage(index).use { p ->
+            val ratio = p.height.toFloat() / p.width.coerceAtLeast(1)
+            val w = requestedWidth.coerceIn(128,2000).coerceAtMost((3000 / ratio).toInt().coerceAtLeast(1))
+            val h = (w * ratio).roundToInt().coerceIn(1,3000)
+            Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888).apply {
+                eraseColor(android.graphics.Color.WHITE)
+                p.render(this,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            }
+        }
+    }
+    @Synchronized override fun close() { if(!closed) { closed = true; renderer.close() } }
+}
+
+class MainActivity : ComponentActivity() {
+    private var incoming by mutableStateOf<List<Uri>>(emptyList())
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        incoming = pdfUris(intent)
+        enableEdgeToEdge()
+        val store = Store(this)
+        setContent {
+            val dark = when(store.theme) { "dark", "navy", "forest", "graphite" -> true; "light", "sepia" -> false; else -> isSystemInDarkTheme() }
+            SideEffect {
+                WindowCompat.getInsetsController(window,window.decorView).apply {
+                    isAppearanceLightStatusBars=!dark
+                    isAppearanceLightNavigationBars=!dark
+                }
+            }
+            val scheme = when (store.theme) {
+                "forest" -> darkColorScheme(primary=Color(0xFFB2DFBF), onPrimary=Color(0xFF123824), primaryContainer=Color(0xFF203C2D), onPrimaryContainer=Color(0xFFE0F4E4), background=Color(0xFF101D17), surface=Color(0xFF1A2B21))
+                "graphite" -> darkColorScheme(primary=Color(0xFFB7C9E4), onPrimary=Color(0xFF26374D), primaryContainer=Color(0xFF343E49), onPrimaryContainer=Color(0xFFE1EAF5), background=Color(0xFF191B1E), surface=Color(0xFF282C31))
+                "sepia" -> lightColorScheme(primary=Color(0xFF77543A), onPrimary=Color.White, primaryContainer=Color(0xFFEDDDCB), onPrimaryContainer=Color(0xFF2D1A0F), background=Color(0xFFF9F1E8), surface=Color(0xFFFFF8F1))
+                else -> if(dark) darkColorScheme(primary=Color(0xFFAFC8FF), onPrimary=Color(0xFF102E55), primaryContainer=Color(0xFF263950), onPrimaryContainer=Color(0xFFDCE9FF), background=Color(0xFF111722), surface=Color(0xFF192232)) else lightColorScheme(primary=Color(0xFF365F9D), onPrimary=Color.White, primaryContainer=Color(0xFFDAE4F6), onPrimaryContainer=Color(0xFF142E4E), background=Color(0xFFF2F5FA), surface=Color.White)
+            }
+            MaterialTheme(colorScheme = scheme) {
+                Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) {
+                    PhantomApp(store,incoming,{ incoming=emptyList() },::setReaderFullscreen)
+                }
+            }
+        }
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); incoming=pdfUris(intent) }
+    private fun setReaderFullscreen(fullscreen: Boolean) {
+        WindowCompat.getInsetsController(window,window.decorView).apply {
+            systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if(fullscreen) hide(WindowInsetsCompat.Type.systemBars())
+            else show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    private fun pdfUris(i: Intent): List<Uri> {
+        val primary = when(i.action) {
+            Intent.ACTION_VIEW -> listOfNotNull(i.data)
+            Intent.ACTION_SEND -> listOfNotNull(i.streamUri())
+            Intent.ACTION_SEND_MULTIPLE -> i.streamUris()
+            else -> emptyList()
+        }
+        val clips=i.clipData?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } }.orEmpty()
+        return (primary+clips).distinct().filter { it.scheme in setOf("content","file") }
+    }
+    @Suppress("DEPRECATION")
+    private fun Intent.streamUri(): Uri? = if (Build.VERSION.SDK_INT >= 33) {
+        getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+    } else getParcelableExtra(Intent.EXTRA_STREAM)
+    @Suppress("DEPRECATION")
+    private fun Intent.streamUris(): List<Uri> = if (Build.VERSION.SDK_INT >= 33) {
+        getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+    } else getParcelableArrayListExtra(Intent.EXTRA_STREAM).orEmpty()
+}
+
+@Composable
+fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullscreen: (Boolean)->Unit) {
+    var current by rememberSaveable { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun open(uris: List<Uri>) {
+        if(busy || uris.isEmpty()) return
+        busy = true
+        scope.launch {
+            var first: Document?=null
+            var failed=0
+            try {
+                for(uri in uris) {
+                    try {
+                        val doc=store.import(uri)
+                        store.upsert(doc)
+                        if(first==null) first=doc
+                    } catch(e: CancellationException) { throw e }
+                    catch(e: Exception) { failed++ }
+                }
+                first?.let { current=it.id }
+                if(failed>0) error=if(first==null) "Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем."
+                    else "Не удалось открыть файлов: $failed. Остальные сохранены в библиотеке."
+            } finally { busy=false }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> open(listOf(uri)) } }
+    LaunchedEffect(incoming,busy) { if(incoming.isNotEmpty() && !busy) { open(incoming); consumed() } }
+    val doc = store.documents.firstOrNull { it.id == current }
+    BackHandler(doc != null) { current=null }
+    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+        if(doc != null) key(doc.id) { Reader(store,doc,onBack={current=null},onError={error=it; current=null},onFullscreen=onFullscreen) }
+        else Box(Modifier.fillMaxSize(), contentAlignment=Alignment.TopCenter) { LibraryScreen(store,{picker.launch(arrayOf("application/pdf"))},{ d -> store.upsert(d.copy(opened=System.currentTimeMillis())); current=d.id }) }
+        if(busy) Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background.copy(alpha=.85f)) {
+            Box(contentAlignment=Alignment.Center) { Column(horizontalAlignment=Alignment.CenterHorizontally) { CircularProgressIndicator(); Text("Открываем документ…",Modifier.padding(16.dp)) } }
+        }
+    }
+    error?.let { AlertDialog(onDismissRequest={error=null},title={Text("Документ недоступен")},text={Text(it)},confirmButton={TextButton(onClick={error=null}){Text("Понятно")}}) }
+}
+
+@Composable
+fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit) {
+    var settings by remember { mutableStateOf(false) }
+    var delete by remember { mutableStateOf<Document?>(null) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.widthIn(max=920.dp).fillMaxWidth().fillMaxHeight().padding(horizontal=20.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top=20.dp,bottom=20.dp),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("PHANTOM",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold)
+                Text("PDF",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Bold)
+            }
+            Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                OutlinedButton(onClick={settings=true}) { Text("Тема") }
+                UpdateControls()
+            }
+        }
+        Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer),shape=RoundedCornerShape(24.dp)) {
+            Column(Modifier.padding(22.dp)) {
+                Text("Ваши документы",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
+                Text("Без интернета. Только на устройстве.",Modifier.padding(top=6.dp,bottom=18.dp))
+                Button(onClick=onOpen,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("+   Открыть PDF") }
+            }
+        }
+        Text("Недавние",Modifier.padding(top=25.dp,bottom=10.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+        if(store.documents.isNotEmpty()) OutlinedTextField(filter,{filter=it},Modifier.fillMaxWidth(),placeholder={Text("Найти документ")},singleLine=true,shape=RoundedCornerShape(16.dp))
+        val items = store.documents.filter { it.name.contains(filter,true) }
+        if(items.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
+            Text(if(store.documents.isEmpty()) "Откройте первый PDF-файл" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
+        } else LazyVerticalGrid(columns=GridCells.Adaptive(minSize=330.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(10.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=14.dp)) {
+            items(items,key={it.id}) { d ->
+                Card(onClick={onDocument(d)},modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(18.dp)) {
+                    Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
+                        DocumentPreview(store, d)
+                        Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
+                            Text(d.name,maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
+                            Text("Стр. ${d.page+1} из ${d.total}  •  ${d.marks.size} закл.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            LinearProgressIndicator(progress={(d.page+1).toFloat()/d.total.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth().padding(top=8.dp).height(3.dp))
+                        }
+                        TextButton(onClick={delete=d}) { Text("⋮",style=MaterialTheme.typography.headlineSmall) }
+                    }
+                }
+            }
+        }
+    }
+    if(settings) AlertDialog(onDismissRequest={settings=false},title={Text("Оформление")},text={
+        Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())) { listOf("system" to "Системная", "light" to "Светлая", "navy" to "Тёмно-синяя", "forest" to "Тёмно-зелёная", "graphite" to "Графитовая", "sepia" to "Тёплая светлая").forEach { (key,label) ->
+            Row(Modifier.fillMaxWidth().clickable {store.setThemeMode(key)}.padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){RadioButton(store.theme==key,{store.setThemeMode(key)});Text(label)}
+        } }
+    },confirmButton={TextButton(onClick={settings=false}){Text("Готово")}})
+    delete?.let { d -> AlertDialog(onDismissRequest={delete=null},title={Text("Удалить из приложения?")},text={Text("Будут удалены локальная копия и закладки. Исходный файл останется.")},confirmButton={TextButton(onClick={store.remove(d);delete=null}){Text("Удалить")}},dismissButton={TextButton(onClick={delete=null}){Text("Отмена")}}) }
+}
+
+@Composable
+fun DocumentPreview(store: Store, doc: Document) {
+    val preview by produceState<Bitmap?>(initialValue=null, doc.id) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { PdfPreviewSession(store.file(doc.id)).use { it.render(0, 120) } }.getOrNull()
+        }
+    }
+    Surface(color=MaterialTheme.colorScheme.primaryContainer, shape=RoundedCornerShape(8.dp), modifier=Modifier.size(width=48.dp,height=62.dp)) {
+        Box(contentAlignment=Alignment.Center) {
+            preview?.let { Image(it.asImageBitmap(), contentDescription="Первая страница", modifier=Modifier.fillMaxSize()) }
+                ?: Text("PDF",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) -> Unit, onFullscreen: (Boolean)->Unit) {
+    var controlsVisible by rememberSaveable { mutableStateOf(false) }
+    var showHint by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(Unit) { delay(2600); showHint=false }
+    LaunchedEffect(controlsVisible) { onFullscreen(!controlsVisible) }
+    DisposableEffect(Unit) { onDispose { onFullscreen(false) } }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var searchCount by rememberSaveable { mutableIntStateOf(0) }
+    var searchIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var loaded by remember { mutableStateOf(false) }
+    var page by rememberSaveable { mutableIntStateOf(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1)) }
+    var viewer by remember { mutableStateOf<PDFView?>(null) }
+    var marks by remember { mutableStateOf(false) }
+    var jump by remember { mutableStateOf(false) }
+    var pageInput by remember { mutableStateOf("") }
+    val latestDoc by rememberUpdatedState(doc)
+    val latestStore by rememberUpdatedState(store)
+    val latestToggle by rememberUpdatedState {
+        controlsVisible = !controlsVisible
+        if (!controlsVisible) searching = false
+    }
+    LaunchedEffect(query, searching, loaded, viewer) {
+        if (loaded && searching) viewer?.search(query.trim())
+        else if (loaded) viewer?.clearSearch()
+    }
+    fun go(target: Int) { viewer?.jumpTo(target.coerceIn(0, doc.total.coerceAtLeast(1) - 1), true) }
+    Column(Modifier.fillMaxSize()) {
+        if(controlsVisible) Surface(color=MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    TextButton(onClick=onBack){Text("‹ Назад")}
+                    Column(Modifier.weight(1f)) {
+                        Text(doc.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.SemiBold)
+                        Text("${page+1} / ${doc.total}",style=MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick={searching=!searching}) { Text("Поиск") }
+                    IconButton(onClick={marks=true}) { Text("★",style=MaterialTheme.typography.titleLarge) }
+                    IconButton(onClick={searching=false;controlsVisible=false}) { Text("⛶",style=MaterialTheme.typography.titleLarge) }
+                }
+                if(searching) {
+                    OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("Поиск по тексту PDF")},singleLine=true)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Text(when { query.isBlank()->"Введите текст"; !loaded -> "Подготовка документа…"; searchCount == 0 -> "Ничего не найдено"; else -> "${searchIndex + 1} из $searchCount" },Modifier.weight(1f).padding(start=8.dp),style=MaterialTheme.typography.bodySmall)
+                        TextButton(enabled=searchCount>0,onClick={viewer?.goToPreviousSearchMatch()}){Text("‹")}
+                        TextButton(enabled=searchCount>0,onClick={viewer?.goToNextSearchMatch()}){Text("›")}
+                    }
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+            AndroidView(
+                modifier=Modifier.fillMaxSize(),
+                factory={ context ->
+                    PDFView(context).also { pdf ->
+                        viewer = pdf
+                        pdf.fromFile(store.file(doc.id))
+                            .defaultPage(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1))
+                            .enableSwipe(true)
+                            .swipeHorizontal(false)
+                            .enableDoubletap(true)
+                            .pageFitPolicy(FitPolicy.WIDTH)
+                            .pageSeparatorSpacing(6)
+                            .enableTextSelection(true)
+                            .selectionPopupEnabled(true)
+                            .selectionPopupText("Копировать")
+                            .selectionHandleColor(android.graphics.Color.rgb(175, 200, 255))
+                            .selectionHighlightColor(android.graphics.Color.argb(102, 117, 175, 255))
+                            .searchHighlightColor(android.graphics.Color.argb(115, 255, 214, 80))
+                            .searchCurrentHighlightColor(android.graphics.Color.argb(185, 255, 156, 0))
+                            .onLoad { loaded = true }
+                            .onPageChange { nextPage, _ ->
+                                page = nextPage
+                                if (latestDoc.page != nextPage) latestStore.upsert(latestDoc.copy(page=nextPage))
+                            }
+                            .onSearchResult { count, current -> searchCount=count; searchIndex=current }
+                            .onSelectionAction { selected ->
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Текст из PDF", selected))
+                            }
+                            .onTap { latestToggle(); true }
+                            .onError { onError("Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем.") }
+                            .load()
+                    }
+                }
+            )
+            if(showHint && !controlsVisible) Surface(
+                modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=24.dp),
+                shape=RoundedCornerShape(18.dp), color=MaterialTheme.colorScheme.inverseSurface.copy(alpha=.88f)
+            ) {
+                Text("Коснитесь для меню • удерживайте текст для копирования",Modifier.padding(horizontal=16.dp,vertical=9.dp),color=MaterialTheme.colorScheme.inverseOnSurface,style=MaterialTheme.typography.bodySmall)
+            }
+        }
+        if(controlsVisible) Surface(color=MaterialTheme.colorScheme.surface,shadowElevation=4.dp) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly) {
+                TextButton(onClick={pageInput=(page+1).toString();jump=true}){Text("Стр. ${page+1}")}
+                TextButton(onClick={store.upsert(doc.copy(marks=if(page in doc.marks)doc.marks-page else doc.marks+page))}){Text(if(page in doc.marks)"★" else "☆",style=MaterialTheme.typography.titleLarge)}
+                Text("Щипок — масштаб", style=MaterialTheme.typography.labelMedium, color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    if(marks) AlertDialog(onDismissRequest={marks=false},title={Text("Закладки")},text={
+        if(doc.marks.isEmpty()) Text("Нажмите ☆ внизу экрана, чтобы сохранить страницу.")
+        else LazyColumn(Modifier.heightIn(max=360.dp)) {items(doc.marks.sorted()){p->TextButton(onClick={go(p);marks=false}){Text("Страница ${p+1}")}}}
+    },confirmButton={TextButton(onClick={marks=false}){Text("Закрыть")}})
+    if(jump) AlertDialog(onDismissRequest={jump=false},title={Text("Перейти на страницу")},text={OutlinedTextField(pageInput,{pageInput=it.filter(Char::isDigit)},singleLine=true,label={Text("1–${doc.total}")})},confirmButton={TextButton(enabled=(pageInput.toIntOrNull() ?: 0) in 1..doc.total,onClick={go(pageInput.toInt()-1);jump=false}){Text("Перейти")}},dismissButton={TextButton(onClick={jump=false}){Text("Отмена")}})
+}

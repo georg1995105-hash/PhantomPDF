@@ -1,8 +1,35 @@
-# Phantom PDF • Releases
-Independent Android PDF reader release channel. Offline reading, bookmarks and text search.
-No relationship to Phantom VPN infrastructure.
+# Phantom PDF 1.0.3
 
-- `releases/`: digitally signed Android APKs.
-- `ota.json`: current release metadata, size and SHA-256.
-- Manual publisher workflow verifies the package, version, APK signature and alignment before publishing the release and OTA metadata.
-- The existing signing certificate is protected by an encrypted GitHub Actions secret; no private key is committed.
+Автономная PDF-читалка на Kotlin 2.0.21 и Jetpack Compose Material 3.
+Независимый пакет: `pro.veor.phantompdf`.
+
+## Возможности
+- Открытие PDF через системный выбор файла и действие «Открыть с помощью».
+- Локальная библиотека с поиском по именам, история, последняя страница.
+- Полноэкранное чтение, плавная вертикальная прокрутка, щипок и двойное касание для масштаба.
+- Удержание текста прямо в PDF: маркеры выделения и команда «Копировать» без промежуточного окна.
+- Поиск по текстовому слою PDF, подсветка совпадений и переход между найденными фрагментами.
+- Закладки и шесть спокойных тем: системная, светлая, тёмно-синяя, тёмно-зелёная, графитовая и тёплая светлая.
+- Полноэкранное чтение по умолчанию; касание показывает меню. Адаптивная ширина для телефона и планшета.
+- Открытие из мессенджеров через Android VIEW, SEND и SEND_MULTIPLE, включая PDF MIME aliases.
+
+Минимальная система — Android 6 (API 23). Target SDK 35. Поиск и копирование доступны у PDF с текстовым слоем; OCR сканов не реализован. Зашифрованные документы с паролем в этой версии не поддерживаются.
+Файлы копируются в приватную память приложения и дедуплицируются по SHA-256. Удаление из библиотеки не удаляет исходный файл. Доступ к интернету используется только для проверки и загрузки OTA из отдельного репозитория. Чтение и библиотека полностью автономны; нет рекламы, аналитики или регистрации.
+
+## Сборка
+Требуется JDK 17, Android SDK Platform 35 и Build Tools 35.0.0.
+
+```sh
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
+```
+
+Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
+Release APK: `app/build/outputs/apk/release/app-release-unsigned.apk`.
+Release использует R8 и сокращение ресурсов; для распространения необходимо подписать постоянным собственным сертификатом.
+
+Тестовый документ: `tests/sample.pdf`; сценарии проверки: `tests/README.md`.
+
+## OTA
+Адрес метаданных: https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json .
+Обновление загружается только с закреплённого HTTPS-адреса; проверяются размер, SHA-256, имя пакета, номер версии и сертификат подписи. Android запрашивает подтверждение установки; файлы, история и закладки сохраняются при обновлении.
