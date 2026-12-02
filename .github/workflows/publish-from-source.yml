@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: phantom-pdf-release
@@ -38,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -88,6 +89,19 @@ jobs:
           "$SDKBT/aapt" dump badging "$APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
           test "$(stat -c %s "$APK")" -le 67108864
           echo "APK=$APK" >> "$GITHUB_ENV"
+      - name: Merge verified release candidate into source
+        if: github.ref_name != 'source'
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "work/pdf-2.0"
+          git fetch origin source
+          SOURCE_HEAD=$(git rev-parse origin/source)
+          test "$(git merge-base "$GITHUB_SHA" "$SOURCE_HEAD")" = "$SOURCE_HEAD"
+          PR=$(gh pr list --repo "$GITHUB_REPOSITORY" --base source --head "$GITHUB_REF_NAME" --state open --json number --jq '.[0].number')
+          test -n "$PR"
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --merge --match-head-commit "$GITHUB_SHA"
+          git fetch origin source
+          test "$(git rev-parse "origin/source^{tree}")" = "$(git rev-parse "$GITHUB_SHA^{tree}")"
       - name: Publish checked APK and OTA metadata to main
         run: |
           set -euo pipefail
