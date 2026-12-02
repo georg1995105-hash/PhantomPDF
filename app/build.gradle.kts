@@ -5,12 +5,12 @@ plugins {
 }
 android {
     namespace = "pro.veor.phantompdf"
-    compileSdk = 35
-    buildToolsVersion = "35.0.0"
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = "pro.veor.phantompdf"
         minSdk = 23
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 4
         versionName = "1.0.3"
     }
