@@ -32,8 +32,8 @@ private fun detectFrame(frame:ImageProxy):Detection? {
     val plane=frame.planes.firstOrNull()?:return null
     val buffer=plane.buffer.duplicate()
     val rect=frame.cropRect
-    val w=96
-    val h=96
+    val w=128
+    val h=128
     val values=IntArray(w*h)
     for(y in 0 until h) for(x in 0 until w) {
         val sx=rect.left+x*rect.width()/w
@@ -45,7 +45,12 @@ private fun detectFrame(frame:ImageProxy):Detection? {
     val contour=detectDocument(values,w,h,true) ?: return null
     val corners=contour.corners.map{Offset(it.x,it.y)}
     val rotated=corners.map {p -> when(frame.imageInfo.rotationDegrees){90->Offset(1-p.y,p.x);180->Offset(1-p.x,1-p.y);270->Offset(p.y,1-p.x);else->p}}
-    return Detection(rotated,contour.contrast)
+    // Use a consistent order regardless of device orientation.
+    val ordered=listOf(rotated.minByOrNull{it.x+it.y}?:return null,
+        rotated.maxByOrNull{it.x-it.y}?:return null,
+        rotated.maxByOrNull{it.x+it.y}?:return null,
+        rotated.minByOrNull{it.x-it.y}?:return null)
+    return Detection(ordered,contour.contrast)
 }
 
 @Composable
@@ -116,7 +121,7 @@ fun LiveDocumentCamera(directory:File,onBack:()->Unit,onFallback:()->Unit,onCapt
                                     if(result==null || shown==null || result.corners.indices.any{(result.corners[it]-shown.corners[it]).getDistance()>.008f}) {
                                         if(shown!=null || result!=null)detection=result
                                     }
-                                    if(aligned&&result!=null&&stable&&stableFor>1000&&currentAuto)take()
+                                    if(aligned&&result!=null&&result.contrast>=65&&stable&&stableFor>1100&&currentAuto)take()
                                 }
                             }
                         } catch(_:Exception){} finally{frame.close()}

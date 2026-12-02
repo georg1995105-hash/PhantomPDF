@@ -32,6 +32,15 @@ fun SettingsScreen(store:Store,onBack:()->Unit) {
             }
         }
         Card(shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Убирать белые поля",style=MaterialTheme.typography.bodyLarge)
+                    Text("Подгонять содержимое при открытии PDF",style=MaterialTheme.typography.bodySmall)
+                }
+                Switch(store.trimWhiteMargins,store::setTrimWhiteMargins)
+            }
+        }
+        Card(shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 Text("Обновления приложения",style=MaterialTheme.typography.titleMedium)
                 UpdateControls()

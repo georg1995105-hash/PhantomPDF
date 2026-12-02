@@ -113,12 +113,25 @@ class Store(private val context: Context) {
         val tmp=File.createTempFile("ocr-",".tmp",target.parentFile)
         try {tmp.writeText(text);check(tmp.renameTo(target))}finally{tmp.delete()}
     }
+    var trimWhiteMargins by mutableStateOf(prefs.getBoolean("trimWhiteMargins",true)); private set
+    fun setTrimWhiteMargins(value:Boolean) {
+        trimWhiteMargins=value
+        prefs.edit().putBoolean("trimWhiteMargins",value).apply()
+    }
     fun readerZoom(id: String) = prefs.getFloat("zoom:$id",1f)
+    fun savePage(id:String,page:Int) {
+        val current=documents.firstOrNull{it.id==id}?:return
+        if(current.page!=page)upsert(current.copy(page=page))
+    }
     fun readerOffset(id: String) = prefs.getFloat("offset:$id",-1f)
     fun readerRotation(id:String)=prefs.getInt("rotation:$id",0)
     fun saveRotation(id:String,rotation:Int){prefs.edit().putInt("rotation:$id",rotation).apply()}
     fun readerNight(id: String) = prefs.getBoolean("night:$id",false)
-    fun saveReader(id: String, zoom: Float, offset: Float) { prefs.edit().putFloat("zoom:$id",zoom).putFloat("offset:$id",offset).apply() }
+    fun saveReader(id: String, zoom: Float, offset: Float) {
+        if(!zoom.isFinite())return
+        prefs.edit().putFloat("zoom:$id",zoom.coerceIn(1f,5f))
+            .putFloat("offset:$id",if(offset.isFinite()&&offset>=0f)offset.coerceIn(0f,1f) else -1f).apply()
+    }
     fun saveNight(id: String, night: Boolean) { prefs.edit().putBoolean("night:$id",night).apply() }
     private fun load(): List<Document> = runCatching {
         val array = JSONArray(prefs.getString("docs", "[]"))
@@ -150,10 +163,12 @@ class Store(private val context: Context) {
                 }
             } ?: error("Не удалось открыть файл")
             val id = hash.digest().joinToString("") { "%02x".format(it) }
-            val count = openRenderer(tmp).use { it.pageCount }
-            require(count > 0) { "В документе нет страниц" }
-            if (!file(id).exists()) check(tmp.renameTo(file(id))) { "Не удалось сохранить файл" }
             val previous = withContext(Dispatchers.Main) { documents.firstOrNull { it.id == id } }
+            val target=file(id)
+            val count=if(previous!=null&&previous.total>0&&target.isFile) previous.total
+                else openRenderer(tmp).use { it.pageCount }
+            require(count > 0) { "В документе нет страниц" }
+            if (!target.exists()) check(tmp.renameTo(target)) { "Не удалось сохранить файл" }
             (previous ?: Document(id,name,total=count)).copy(opened=System.currentTimeMillis())
         } finally { tmp.delete() }
     }
@@ -325,6 +340,19 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
 fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null, onCamera: () -> Unit = {}) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<Document?>(null) }
+    val deleteScope=rememberCoroutineScope()
+    val snackbar=remember { SnackbarHostState() }
+    val hidden=remember { mutableStateListOf<String>() }
+    fun confirmDelete(document:Document) {
+        if(document.id in hidden)return
+        hidden.add(document.id)
+        deleteScope.launch {
+            try {
+                val result=snackbar.showSnackbar("Документ удалён из списка","Отменить",duration=SnackbarDuration.Long)
+                if(result==SnackbarResult.Dismissed)store.documents.firstOrNull{it.id==document.id}?.let(store::remove)
+            } finally {hidden.remove(document.id)}
+        }
+    }
     var filter by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     val searchFocus=remember { FocusRequester() }
@@ -367,13 +395,13 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
             }
         }
-        Text("Документы",Modifier.padding(top=12.dp,bottom=12.dp),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
-        Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(if(onlyFavorites) "Избранное" else "Недавние (${store.documents.size})",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+        Text("Документы",Modifier.padding(top=8.dp,bottom=2.dp),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text(if(onlyFavorites) "Избранное" else "Недавние (${store.documents.count{it.id !in hidden}})",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
             Box { TextButton(onClick={sortMenu=true}) { Text(sort) }; DropdownMenu(sortMenu,{sortMenu=false}) { listOf("Дата","Имя","Размер").forEach { option -> DropdownMenuItem(text={Text(option)},onClick={sort=option;sortMenu=false}) } } }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(!onlyFavorites,{onlyFavorites=false},{Text("Все документы")}); FilterChip(onlyFavorites,{onlyFavorites=true},{Text("Избранное")}) }
-        val filtered = store.documents.filter { it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) }
+        val filtered = store.documents.filter { it.id !in hidden && it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) }
         val items = when(sort) { "Имя" -> filtered.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }; "Размер" -> filtered.sortedByDescending { store.file(it.id).length() }; else -> filtered.sortedByDescending { it.opened } }
         if(items.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
             Text(if(store.documents.isEmpty()) "Откройте первый PDF-файл" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -400,6 +428,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 }
             }
         }
+        SnackbarHost(snackbar)
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button(onClick=onOpen,modifier=Modifier.weight(1f).height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть PDF") }
@@ -408,7 +437,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
         Spacer(Modifier.height(12.dp))
     }
     rename?.let { d -> RenameDocument(d,{rename=null},{name -> store.upsert(d.copy(name=name));rename=null}) }
-    delete?.let { d -> AlertDialog(onDismissRequest={delete=null},title={Text("Удалить из приложения?")},text={Text("Будут удалены локальная копия и закладки. Исходный файл останется.")},confirmButton={TextButton(onClick={store.remove(d);delete=null}){Text("Удалить")}},dismissButton={TextButton(onClick={delete=null}){Text("Отмена")}}) }
+    delete?.let { d -> AlertDialog(onDismissRequest={delete=null},title={Text("Удалить из приложения?")},text={Text("Локальная копия будет удалена. После подтверждения можно отменить действие.")},confirmButton={TextButton(onClick={delete=null;confirmDelete(d)}){Text("Удалить")}},dismissButton={TextButton(onClick={delete=null}){Text("Отмена")}}) }
 }
 
 @Composable
@@ -431,24 +460,71 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
     var page by rememberSaveable { mutableIntStateOf(doc.page.coerceIn(0,doc.total.coerceAtLeast(1)-1)) }
     var viewer by remember { mutableStateOf<PDFView?>(null) }
     var ready by remember { mutableStateOf(false) }
-    var zoom by remember { mutableFloatStateOf(1f) }
+    var zoom by remember { mutableFloatStateOf(store.readerZoom(doc.id).coerceIn(1f,5f)) }
+    var interacted by remember { mutableStateOf(false) }
+    var hostView by remember { mutableStateOf<ReaderGestureHost?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var recognizing by remember { mutableStateOf(false) }
-    val latestDoc by rememberUpdatedState(doc)
     val latestBack by rememberUpdatedState(onBack)
     val latestError by rememberUpdatedState(onError)
-    val latestTap by rememberUpdatedState { toolbar=!toolbar }
+    val latestTap by rememberUpdatedState { interacted=true;toolbar=!toolbar }
+    val latestInteraction by rememberUpdatedState { interacted=true }
     val latestScroll by rememberUpdatedState { show: Boolean -> toolbar=show }
     LaunchedEffect(Unit) { onFullscreen(false) }
     DisposableEffect(Unit) {
         onDispose {
             viewer?.let { pdf ->
-                if(pdf.pageCount>0) store.saveReader(doc.id,pdf.zoom,pdf.positionOffset)
+                if(pdf.pageCount>0&&!pdf.isRecycled) {
+                    store.savePage(doc.id,pdf.currentPage)
+                    store.saveReader(doc.id,pdf.zoom,pdf.positionOffset)
+                }
             }
         }
     }
-    // Read the native animated zoom only while the toolbar is visible.
-    // No continuous preference writes or PDF reconstruction during scrolling.
+    // A native tile refresh after a completed zoom prevents stale low-resolution tiles.
+    // Page persistence is debounced so a fast fling does not rewrite the library repeatedly.
+    LaunchedEffect(page,ready) {
+        if(ready) {delay(450);store.savePage(doc.id,page)}
+    }
+    LaunchedEffect(viewer,ready,store.trimWhiteMargins) {
+        val pdf=viewer?:return@LaunchedEffect
+        if(!ready||!store.trimWhiteMargins||interacted||store.readerZoom(doc.id)>1.01f)return@LaunchedEffect
+        val initialPage=page
+        val bounds=withContext(Dispatchers.IO) {
+            try { PdfPreviewSession(store.file(doc.id)).use { renderer ->
+                val bitmap=renderer.render(initialPage,512)
+                try {
+                    val pixels=IntArray(bitmap.width*bitmap.height)
+                    bitmap.getPixels(pixels,0,bitmap.width,0,0,bitmap.width,bitmap.height)
+                    whiteMarginBounds(pixels,bitmap.width,bitmap.height)
+                } finally {bitmap.recycle()}
+            } } catch(e:CancellationException){throw e}
+            catch(_:Exception){null}
+        }
+        // Never reposition the document after the user starts reading or changes pages.
+        if(bounds!=null&&!interacted&&page==initialPage&&!pdf.isRecycled) {
+            fitVisibleContent(pdf,initialPage,bounds)
+            zoom=pdf.zoom
+            hostView?.refreshZoomWhenIdle()
+        }
+    }
+    LaunchedEffect(viewer,ready) {
+        val pdf=viewer?:return@LaunchedEffect
+        if(!ready)return@LaunchedEffect
+        var lastZoom=Float.NaN
+        var lastOffset=Float.NaN
+        while(true) {
+            delay(350)
+            if(pdf.isRecycled||pdf.pageCount==0)break
+            val z=pdf.zoom
+            val raw=pdf.positionOffset
+            val pos=if(raw.isFinite())raw.coerceIn(0f,1f) else -1f
+            if(kotlin.math.abs(z-lastZoom)<.001f&&kotlin.math.abs(pos-lastOffset)<.0001f &&
+                (kotlin.math.abs(store.readerZoom(doc.id)-z)>.001f ||
+                kotlin.math.abs(store.readerOffset(doc.id)-pos)>.0001f))store.saveReader(doc.id,z,pos)
+            lastZoom=z;lastOffset=pos
+        }
+    }
     LaunchedEffect(viewer,toolbar,ready) {
         val pdf=viewer?:return@LaunchedEffect
         if(toolbar&&ready) while(true) {
@@ -459,13 +535,19 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
     fun changeZoom(factor:Float) {
         val pdf=viewer?:return
         if(!ready)return
-        val target=(pdf.zoom*factor).coerceIn(pdf.minZoom,pdf.maxZoom)
-        pdf.zoomWithAnimation(target)
+        interacted=true
+        val target=(pdf.zoom*factor).coerceIn(1f,5f)
+        if(kotlin.math.abs(target-pdf.zoom)>.001f) {
+            pdf.zoomWithAnimation(target)
+            hostView?.refreshZoomWhenIdle()
+        }
     }
     fun resetZoom() {
         val pdf=viewer?:return
         if(!ready)return
-        pdf.zoomWithAnimation(pdf.minZoom)
+        interacted=true
+        pdf.zoomWithAnimation(1f)
+        hostView?.refreshZoomWhenIdle()
     }
 
     Box(Modifier.fillMaxSize().background(Color.White)) {
@@ -475,29 +557,48 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                 ReaderGestureHost(context).also {host ->
                     val pdf=host.pdf
                     viewer=pdf
+                    hostView=host
                     host.onScrollDirection={latestScroll(it)}
+                    host.onInteraction={latestInteraction()}
                     pdf.setBackgroundColor(android.graphics.Color.WHITE)
                     pdf.fromFile(store.file(doc.id))
                         .defaultPage(page)
                         .enableSwipe(true)
                         .swipeHorizontal(false)
                         .enableDoubletap(true)
+                        .enableAntialiasing(true)
+                        .useBestQuality(context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice!=true)
+                        .enableAnnotationRendering(true)
                         .pageFitPolicy(FitPolicy.BOTH)
                         .fitEachPage(true)
                         .pageSeparatorSpacing(0)
                         .zoom(1f,2f,5f)
                         .enableTextSelection(false)
-                        .onLoad { _ -> ready=true;zoom=pdf.zoom }
-                        .onPageChange { next, _ ->
-                            page=next
-                            if(latestDoc.page!=next)store.upsert(latestDoc.copy(page=next))
+                        .onRender { _ ->
+                            // onLoad runs before PDFView jumps to its default page.
+                            // Restore only after the first native tile has been rendered.
+                            pdf.post {
+                                if(!pdf.isRecycled&&pdf.pageCount>0) {
+                                    val saved=store.readerZoom(doc.id).coerceIn(1f,5f)
+                                    val offset=store.readerOffset(doc.id)
+                                    if(saved>1.01f) {
+                                        pdf.zoomCenteredTo(saved,android.graphics.PointF(pdf.width/2f,pdf.height/2f))
+                                        pdf.jumpTo(page,false)
+                                    }
+                                    if(offset.isFinite()&&offset in 0f..1f)pdf.setPositionOffset(offset,false)
+                                    pdf.loadPages()
+                                    zoom=pdf.zoom
+                                    ready=true
+                                }
+                            }
                         }
+                        .onPageChange { next, _ -> page=next }
                         .onTap { latestTap(); true }
                         .onError { latestError("Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем.") }
                         .load()
                 }
             },
-            update={host -> host.onScrollDirection={latestScroll(it)}}
+            update={host -> host.onScrollDirection={latestScroll(it)};host.onInteraction={latestInteraction()}}
         )
 
         AnimatedVisibility(
@@ -517,7 +618,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                         Icon(painterResource(R.drawable.ic_reader_minus),"Уменьшить масштаб",Modifier.size(20.dp))
                     }
                     TextButton(onClick=::resetZoom,enabled=ready,
-                        modifier=Modifier.width(58.dp),contentPadding=PaddingValues(0.dp)) {
+                        modifier=Modifier.widthIn(min=48.dp,max=58.dp),contentPadding=PaddingValues(0.dp)) {
                         Text("${(zoom*100).roundToInt()}%",style=MaterialTheme.typography.labelMedium)
                     }
                     IconButton(onClick={changeZoom(1.25f)},enabled=ready) {
@@ -538,4 +639,18 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
     }
     if(exporting) ExportImages(store,doc,page,{exporting=false})
     if(recognizing) RecognizePage(store,doc,page,{recognizing=false})
+}
+
+private fun fitVisibleContent(pdf:PDFView,page:Int,bounds:ContentBounds) {
+    val size=pdf.getPageSize(page)
+    if(size.width<=0f||size.height<=0f||pdf.width<=0||pdf.height<=0)return
+    val scale=contentFitZoom(pdf.width.toFloat(),pdf.height.toFloat(),size.width,size.height,bounds)
+    if(scale<=1.04f)return
+    val maxWidth=(0 until pdf.pageCount).maxOfOrNull{pdf.getPageSize(it).width}?:size.width
+    pdf.zoomTo(scale)
+    pdf.jumpTo(page,false)
+    val x=pdf.width/2f-((maxWidth-size.width)/2f+size.width*bounds.centerX)*scale
+    val y=pdf.currentYOffset+(pdf.height-size.height*bounds.height*scale)/2f-size.height*bounds.top*scale
+    pdf.moveTo(x,y)
+    pdf.loadPages()
 }
