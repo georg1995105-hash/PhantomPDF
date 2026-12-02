@@ -1,3 +1,4 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="verified_updates" path="updates/"/>
+    <files-path name="shared_documents" path="documents/"/>
 </paths>
