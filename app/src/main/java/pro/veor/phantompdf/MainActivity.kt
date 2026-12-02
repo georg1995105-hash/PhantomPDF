@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.infomaniak.lib.pdfview.PDFView
 import com.infomaniak.lib.pdfview.util.FitPolicy
+import com.shockwave.pdfium.PdfiumCore
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -117,6 +119,43 @@ class PdfPreviewSession(file: File) : AutoCloseable {
     @Synchronized override fun close() { if(!closed) { closed = true; renderer.close() } }
 }
 
+/**
+ * Pdfium text access works on Android 6+ and keeps document-wide search independent
+ * from the visual PDF component. Selection itself is performed directly by PDFView.
+ */
+class PdfTextIndex(context: Context, file: File) : AutoCloseable {
+    private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    private val core = PdfiumCore(context.applicationContext)
+    private val document = core.newDocument(descriptor)
+    private var closed = false
+    val count = core.getPageCount(document)
+
+    @Synchronized fun findPages(query: String): List<Int> {
+        check(!closed)
+        val needle = query.trim()
+        if (needle.isEmpty()) return emptyList()
+        return buildList {
+            repeat(count) { page ->
+                core.openPage(document, page)
+                core.openTextPage(document, page)
+                try {
+                    if (core.getPageText(document, page).contains(needle, ignoreCase = true)) add(page)
+                } finally {
+                    core.closeTextPage(document, page)
+                }
+            }
+        }
+    }
+
+    @Synchronized override fun close() {
+        if (!closed) {
+            closed = true
+            core.closeDocument(document)
+            descriptor.close()
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private var incoming by mutableStateOf<List<Uri>>(emptyList())
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -170,7 +209,7 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun Intent.streamUris(): List<Uri> = if (Build.VERSION.SDK_INT >= 33) {
         getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
-    } else getParcelableArrayListExtra(Intent.EXTRA_STREAM).orEmpty()
+    } else getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
 }
 
 @Composable
@@ -290,11 +329,11 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
     DisposableEffect(Unit) { onDispose { onFullscreen(false) } }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var searchCount by rememberSaveable { mutableIntStateOf(0) }
-    var searchIndex by rememberSaveable { mutableIntStateOf(-1) }
-    var loaded by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var searchReady by remember { mutableStateOf(false) }
     var page by rememberSaveable { mutableIntStateOf(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1)) }
     var viewer by remember { mutableStateOf<PDFView?>(null) }
+    var textIndex by remember { mutableStateOf<PdfTextIndex?>(null) }
     var marks by remember { mutableStateOf(false) }
     var jump by remember { mutableStateOf(false) }
     var pageInput by remember { mutableStateOf("") }
@@ -304,11 +343,30 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
         controlsVisible = !controlsVisible
         if (!controlsVisible) searching = false
     }
-    LaunchedEffect(query, searching, loaded, viewer) {
-        if (loaded && searching) viewer?.search(query.trim())
-        else if (loaded) viewer?.clearSearch()
+    val context = LocalContext.current.applicationContext
+    LaunchedEffect(doc.id) {
+        try {
+            textIndex = withContext(Dispatchers.IO) { PdfTextIndex(context, store.file(doc.id)) }
+            searchReady = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            searchReady = false
+        }
+    }
+    DisposableEffect(textIndex) { onDispose { textIndex?.close() } }
+    LaunchedEffect(query, searching, textIndex) {
+        searchResults = emptyList()
+        val index = textIndex ?: return@LaunchedEffect
+        val needle = query.trim()
+        if (searching && needle.isNotEmpty()) {
+            delay(300)
+            searchResults = withContext(Dispatchers.IO) { runCatching { index.findPages(needle) }.getOrDefault(emptyList()) }
+        }
     }
     fun go(target: Int) { viewer?.jumpTo(target.coerceIn(0, doc.total.coerceAtLeast(1) - 1), true) }
+    fun previousSearch() { if (searchResults.isNotEmpty()) go(searchResults.lastOrNull { it < page } ?: searchResults.last()) }
+    fun nextSearch() { if (searchResults.isNotEmpty()) go(searchResults.firstOrNull { it > page } ?: searchResults.first()) }
     Column(Modifier.fillMaxSize()) {
         if(controlsVisible) Surface(color=MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp)) {
@@ -325,9 +383,9 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                 if(searching) {
                     OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("Поиск по тексту PDF")},singleLine=true)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Text(when { query.isBlank()->"Введите текст"; !loaded -> "Подготовка документа…"; searchCount == 0 -> "Ничего не найдено"; else -> "${searchIndex + 1} из $searchCount" },Modifier.weight(1f).padding(start=8.dp),style=MaterialTheme.typography.bodySmall)
-                        TextButton(enabled=searchCount>0,onClick={viewer?.goToPreviousSearchMatch()}){Text("‹")}
-                        TextButton(enabled=searchCount>0,onClick={viewer?.goToNextSearchMatch()}){Text("›")}
+                        Text(when { query.isBlank()->"Введите текст"; !searchReady -> "Подготовка поиска…"; searchResults.isEmpty() -> "Ничего не найдено"; else -> "Страниц с совпадениями: ${searchResults.size}" },Modifier.weight(1f).padding(start=8.dp),style=MaterialTheme.typography.bodySmall)
+                        TextButton(enabled=searchResults.isNotEmpty(),onClick=::previousSearch){Text("‹")}
+                        TextButton(enabled=searchResults.isNotEmpty(),onClick=::nextSearch){Text("›")}
                     }
                 }
             }
@@ -336,7 +394,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
             AndroidView(
                 modifier=Modifier.fillMaxSize(),
                 factory={ context ->
-                    PDFView(context).also { pdf ->
+                    PDFView(context, null).also { pdf ->
                         viewer = pdf
                         pdf.fromFile(store.file(doc.id))
                             .defaultPage(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1))
@@ -350,14 +408,10 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                             .selectionPopupText("Копировать")
                             .selectionHandleColor(android.graphics.Color.rgb(175, 200, 255))
                             .selectionHighlightColor(android.graphics.Color.argb(102, 117, 175, 255))
-                            .searchHighlightColor(android.graphics.Color.argb(115, 255, 214, 80))
-                            .searchCurrentHighlightColor(android.graphics.Color.argb(185, 255, 156, 0))
-                            .onLoad { loaded = true }
                             .onPageChange { nextPage, _ ->
                                 page = nextPage
                                 if (latestDoc.page != nextPage) latestStore.upsert(latestDoc.copy(page=nextPage))
                             }
-                            .onSearchResult { count, current -> searchCount=count; searchIndex=current }
                             .onSelectionAction { selected ->
                                 val clipboard = context.getSystemService(ClipboardManager::class.java)
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Текст из PDF", selected))
