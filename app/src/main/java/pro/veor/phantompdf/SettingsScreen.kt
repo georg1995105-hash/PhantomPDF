@@ -37,7 +37,7 @@ fun SettingsScreen(store:Store,onBack:()->Unit) {
                     Text("Убирать белые поля",style=MaterialTheme.typography.bodyLarge)
                     Text("Подгонять содержимое при открытии PDF",style=MaterialTheme.typography.bodySmall)
                 }
-                Switch(store.trimWhiteMargins,store::setTrimWhiteMargins)
+                Switch(store.trimWhiteMargins,store::updateTrimWhiteMargins)
             }
         }
         Card(shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {

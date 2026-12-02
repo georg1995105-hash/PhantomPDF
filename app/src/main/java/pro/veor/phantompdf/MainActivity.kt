@@ -114,7 +114,7 @@ class Store(private val context: Context) {
         try {tmp.writeText(text);check(tmp.renameTo(target))}finally{tmp.delete()}
     }
     var trimWhiteMargins by mutableStateOf(prefs.getBoolean("trimWhiteMargins",true)); private set
-    fun setTrimWhiteMargins(value:Boolean) {
+    fun updateTrimWhiteMargins(value:Boolean) {
         trimWhiteMargins=value
         prefs.edit().putBoolean("trimWhiteMargins",value).apply()
     }
