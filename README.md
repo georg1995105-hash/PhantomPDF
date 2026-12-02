@@ -1,6 +1,6 @@
 # Phantom PDF 1.0.3
 
-Автономная PDF-читалка на Kotlin 2.0.21 и Jetpack Compose Material 3.
+Автономная PDF-читалка на Kotlin 2.2.20 и Jetpack Compose Material 3.
 Независимый пакет: `pro.veor.phantompdf`.
 
 ## Возможности
