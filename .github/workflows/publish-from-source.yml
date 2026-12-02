@@ -56,6 +56,9 @@ jobs:
           result=$?
           grep -E '^e: |^w: |FAILURE:|^\* What went wrong:|Could not |error:|Lint found' "$RUNNER_TEMP/release-build.log" | tail -n 70 || true
           tail -n 100 "$RUNNER_TEMP/release-build.log"
+          if [ -f app/build/reports/lint-results-debug.txt ]; then
+            grep -B 1 -A 4 'Error:' app/build/reports/lint-results-debug.txt || true
+          fi
           exit "$result"
       - name: Sign and verify APK
         env:

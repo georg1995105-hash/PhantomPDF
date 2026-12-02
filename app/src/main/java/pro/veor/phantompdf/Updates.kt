@@ -106,7 +106,7 @@ class Updates(private val context: Context) {
         val c=connection(info.url)
         try {
             check(c.responseCode==200) { "Не удалось скачать обновление" }
-            val length=c.contentLengthLong
+            val length=c.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
             require(length<0 || length==info.bytes) { "Неверный размер APK" }
             var received=0L
             c.inputStream.use { input ->
@@ -135,7 +135,7 @@ class Updates(private val context: Context) {
         } finally { temp.delete();c.disconnect() }
     }
     fun install(file: File): Boolean {
-        if(!pm.canRequestPackageInstalls()) {
+        if(Build.VERSION.SDK_INT>=26 && !pm.canRequestPackageInstalls()) {
             context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return false
         }
