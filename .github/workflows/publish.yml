@@ -104,4 +104,11 @@ jobs:
           git add ota.json
           git commit -m "Publish OTA $VERSION"
           git push origin main
-          curl -fLsS --retry 5 --retry-delay 3 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?ref=$GITHUB_RUN_ID" | python3 -c 'import json,sys,os; assert json.load(sys.stdin)["versionCode"]==int(os.environ["VERSION_CODE"])'
+          for attempt in $(seq 1 12); do
+            if curl -fLsS --max-time 20 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?ref=$GITHUB_RUN_ID-$attempt" | python3 -c 'import json,sys,os; assert json.load(sys.stdin)["versionCode"]==int(os.environ["VERSION_CODE"])'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Public metadata did not converge"
+          exit 1
