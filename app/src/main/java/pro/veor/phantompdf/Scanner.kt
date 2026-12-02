@@ -36,7 +36,47 @@ private fun decodeScan(file: File): Bitmap {
     BitmapFactory.decodeFile(file.path,bounds)
     var sample=1
     while(max(bounds.outWidth,bounds.outHeight)/sample > 2400) sample*=2
-    return requireNotNull(BitmapFactory.decodeFile(file.path,BitmapFactory.Options().apply { inSampleSize=sample }))
+    val bitmap=requireNotNull(BitmapFactory.decodeFile(file.path,BitmapFactory.Options().apply { inSampleSize=sample }))
+    val orientation=runCatching {android.media.ExifInterface(file.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1)}.getOrDefault(1)
+    val transform=Matrix()
+    when(orientation) {
+        2 -> transform.setScale(-1f,1f)
+        3 -> transform.setRotate(180f)
+        4 -> transform.setScale(1f,-1f)
+        5 -> {transform.setRotate(90f);transform.postScale(-1f,1f)}
+        6 -> transform.setRotate(90f)
+        7 -> {transform.setRotate(270f);transform.postScale(-1f,1f)}
+        8 -> transform.setRotate(270f)
+    }
+    return if(transform.isIdentity) bitmap else Bitmap.createBitmap(bitmap,0,0,bitmap.width,bitmap.height,transform,true).also {if(it!==bitmap)bitmap.recycle()}
+}
+
+private fun suggestCorners(source:Bitmap):List<Offset> {
+    val fallback=listOf(Offset(.03f,.03f),Offset(.97f,.03f),Offset(.97f,.97f),Offset(.03f,.97f))
+    val width=128
+    val height=(width.toFloat()*source.height/source.width).roundToInt().coerceIn(32,256)
+    val image=Bitmap.createScaledBitmap(source,width,height,true)
+    try {
+        val gray=IntArray(width*height)
+        image.getPixels(gray,0,width,0,0,width,height)
+        for(i in gray.indices){val c=gray[i];gray[i]=(((c shr 16) and 255)*30+((c shr 8) and 255)*59+(c and 255)*11)/100}
+        val sorted=gray.sorted()
+        val dark=sorted[sorted.size/8];val light=sorted[sorted.size*7/8]
+        if(light-dark<45)return fallback
+        val threshold=(dark+light)/2
+        val points=ArrayList<Offset>()
+        for(y in 2 until height-2) for(x in 2 until width-2) {
+            if(gray[y*width+x]>=threshold && gray[y*width+x-1]>=threshold && gray[y*width+x+1]>=threshold &&
+                gray[(y-1)*width+x]>=threshold && gray[(y+1)*width+x]>=threshold) points.add(Offset(x.toFloat()/width,y.toFloat()/height))
+        }
+        if(points.size<gray.size/6 || points.size>gray.size*.9)return fallback
+        val tl=points.minByOrNull{it.x+it.y}?:return fallback
+        val tr=points.maxByOrNull{it.x-it.y}?:return fallback
+        val br=points.maxByOrNull{it.x+it.y}?:return fallback
+        val bl=points.minByOrNull{it.x-it.y}?:return fallback
+        if((tr-tl).getDistance()<.35f||(bl-tl).getDistance()<.35f||(br-tr).getDistance()<.35f||(br-bl).getDistance()<.35f)return fallback
+        return listOf(tl,tr,br,bl)
+    } finally {if(image!==source)image.recycle()}
 }
 
 private fun correctScan(source: Bitmap, corners: List<Offset>, mode: String, rotation: Int): Bitmap {
@@ -87,13 +127,41 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("Скан документа") }
+    var format by remember { mutableStateOf("PDF") }
+    var highQuality by remember { mutableStateOf(true) }
+    val imageDestination=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(if(pages.size>1)"application/zip" else if(format=="PNG")"image/png" else "image/jpeg")) { uri ->
+        if(uri!=null) {
+            busy=true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val png=format=="PNG"
+                        fun write(file:File,out:java.io.OutputStream) {
+                            val bitmap=decodeScan(file)
+                            try {check(bitmap.compress(if(png)Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,if(highQuality)95 else 80,out))}
+                            finally {bitmap.recycle()}
+                        }
+                        context.contentResolver.openOutputStream(uri,"w")?.use { out ->
+                            if(pages.size==1)write(pages.first(),out)
+                            else java.util.zip.ZipOutputStream(out).use { zip ->
+                                pages.forEachIndexed {i,file -> ensureActive();zip.putNextEntry(java.util.zip.ZipEntry("page-%04d.%s".format(i+1,if(png)"png" else "jpg")));write(file,zip);zip.closeEntry()}
+                            }
+                        } ?: error("Не удалось открыть файл")
+                    }
+                    android.widget.Toast.makeText(context,"Изображения сохранены",android.widget.Toast.LENGTH_SHORT).show()
+                } catch(e:CancellationException){throw e}
+                catch(e:Exception){error="Не удалось сохранить изображения"}
+                finally {busy=false}
+            }
+        }
+    }
     val camera=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file=pendingPath?.let(::File)
         pendingPath=null
         if(ok && file!=null) {
             busy=true
             scope.launch {
-                try { source=withContext(Dispatchers.IO){decodeScan(file)};corners=listOf(Offset(.03f,.03f),Offset(.97f,.03f),Offset(.97f,.97f),Offset(.03f,.97f));rotation=0 }
+                try { val decoded=withContext(Dispatchers.IO){decodeScan(file)};corners=withContext(Dispatchers.IO){suggestCorners(decoded)};source=decoded;rotation=0 }
                 catch(e:Exception){error="Не удалось прочитать снимок"}
                 finally {file.delete();busy=false}
             }
@@ -171,8 +239,20 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
     }
-    if(saving) AlertDialog(onDismissRequest={if(!busy)saving=false},title={Text("Сохранение")},text={OutlinedTextField(name,{name=it},label={Text("Имя документа")},singleLine=true)},confirmButton={TextButton(enabled=!busy&&name.isNotBlank(),onClick={
-        saving=false;busy=true
+    if(saving) AlertDialog(onDismissRequest={if(!busy)saving=false},title={Text("Сохранение")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(name,{name=it},label={Text("Имя документа")},singleLine=true)
+        Text("Формат файла")
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {listOf("PDF","JPEG","PNG").forEach {f -> FilterChip(format==f,{format=f},{Text(f)})}}
+        Text("Качество")
+        Row {FilterChip(!highQuality,{highQuality=false},{Text("Стандартное")});Spacer(Modifier.width(8.dp));FilterChip(highQuality,{highQuality=true},{Text("Высокое")})}
+        if(format!="PDF"&&pages.size>1)Text("Все страницы будут сохранены в ZIP-архиве",style=MaterialTheme.typography.bodySmall)
+    }},confirmButton={TextButton(enabled=!busy&&name.isNotBlank(),onClick={
+        saving=false
+        if(format!="PDF") {
+            imageDestination.launch(name.trim()+if(pages.size>1)".zip" else if(format=="PNG")".png" else ".jpg")
+            return@TextButton
+        }
+        busy=true
         scope.launch {
             var pdfFile:File?=null
             try {
@@ -190,10 +270,10 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
                     }
                     f
                 }
-                val doc=store.import(FileProvider.getUriForFile(context,context.packageName+".updates",pdfFile)).copy(name=name.trim().removeSuffix(".pdf")+".pdf")
+                val doc=store.import(FileProvider.getUriForFile(context,context.packageName+".updates",requireNotNull(pdfFile))).copy(name=name.trim().removeSuffix(".pdf")+".pdf")
                 pages.forEach{it.delete()};onSaved(doc)
             } catch(e:Exception){error="Не удалось сохранить PDF"}
             finally {pdfFile?.delete();busy=false}
         }
-    }){Text("Сохранить PDF")}},dismissButton={TextButton(onClick={saving=false}){Text("Отмена")}})
+    }){Text("Сохранить документ")}},dismissButton={TextButton(onClick={saving=false}){Text("Отмена")}})
 }

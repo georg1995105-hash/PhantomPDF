@@ -5,6 +5,7 @@ dependencyResolutionManagement {
         google()
         maven(url = "https://maven.infomaniak.app/releases")
         mavenCentral()
+        maven(url = "https://jitpack.io")
     }
 }
 rootProject.name = "PhantomPDF"
