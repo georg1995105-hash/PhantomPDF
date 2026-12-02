@@ -1,0 +1,100 @@
+name: Publish Phantom PDF OTA
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version name, e.g. 1.0.2'
+        required: true
+        type: string
+      version_code:
+        description: 'Android versionCode'
+        required: true
+        type: string
+      notes:
+        description: 'Release notes'
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: phantom-pdf-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      NOTES: ${{ inputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Verify or sign APK
+        env:
+          SIGNING_BUNDLE: ${{ secrets.PHANTOM_PDF_SIGNING_BUNDLE }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          APK="releases/Phantom-PDF-$VERSION.apk"
+          SDKBT="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          mkdir -p releases
+          if [ ! -f "$APK" ]; then
+            STAGED="staging/Phantom-PDF-$VERSION-unsigned.apk"
+            test -f "$STAGED"
+            python3 - <<'PY'
+          import os,json,base64
+          from pathlib import Path
+          bundle=json.loads(os.environ['SIGNING_BUNDLE'])
+          key=Path(os.environ['RUNNER_TEMP'])/'phantom-pdf-signing.p12'
+          key.write_bytes(base64.b64decode(bundle['keystore']))
+          key.chmod(0o600)
+          PY
+            "$SDKBT/zipalign" -P 16 -f 4 "$STAGED" "$RUNNER_TEMP/aligned.apk"
+            # Load values privately from the existing encrypted bundle without printing them.
+            PDF_KS_PASSWORD="$(python3 -c 'import os,json;print(json.loads(os.environ["SIGNING_BUNDLE"])["password"])')"
+            PDF_KS_ALIAS="$(python3 -c 'import os,json;print(json.loads(os.environ["SIGNING_BUNDLE"])["alias"])')"
+            export PDF_KS_PASSWORD
+            echo "::add-mask::$PDF_KS_PASSWORD"
+            "$SDKBT/apksigner" sign --ks "$RUNNER_TEMP/phantom-pdf-signing.p12" --ks-key-alias "$PDF_KS_ALIAS" --ks-pass env:PDF_KS_PASSWORD --key-pass env:PDF_KS_PASSWORD --out "$APK" "$RUNNER_TEMP/aligned.apk"
+            rm -f "$RUNNER_TEMP/phantom-pdf-signing.p12" "$APK.idsig"
+            git rm "$STAGED"
+          fi
+          "$SDKBT/zipalign" -c -P 16 4 "$APK"
+          "$SDKBT/apksigner" verify --print-certs "$APK" | grep -F 'Signer #1 certificate SHA-256 digest: 651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
+          "$SDKBT/aapt" dump badging "$APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
+          if [ -f ota.json ]; then
+            python3 -c 'import json,os; assert int(os.environ["VERSION_CODE"])>json.load(open("ota.json"))["versionCode"]'
+          fi
+          git add "$APK"
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Prepare Phantom PDF $VERSION"
+            git push origin main
+          fi
+      - name: Publish release and metadata
+        run: |
+          set -euo pipefail
+          APK="releases/Phantom-PDF-$VERSION.apk"
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" --title "Phantom PDF $VERSION" --notes "$NOTES" "$APK"
+          fi
+          python3 - <<'PY'
+          import os,json,hashlib,pathlib
+          v=os.environ['VERSION'];p=pathlib.Path('releases/Phantom-PDF-'+v+'.apk')
+          m={'versionCode':int(os.environ['VERSION_CODE']),'versionName':v,'apkUrl':'https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/'+str(p),'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'size':p.stat().st_size,'notes':os.environ['NOTES']}
+          pathlib.Path('ota.json').write_text(json.dumps(m,ensure_ascii=False,indent=2)+'\n')
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ota.json
+          git commit -m "Publish OTA $VERSION"
+          git push origin main
+          curl -fLsS --retry 5 --retry-delay 3 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?ref=$GITHUB_RUN_ID" | python3 -c 'import json,sys,os; assert json.load(sys.stdin)["versionCode"]==int(os.environ["VERSION_CODE"])'
