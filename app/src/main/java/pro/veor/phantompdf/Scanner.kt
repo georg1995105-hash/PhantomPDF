@@ -127,7 +127,7 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
     var pagePaths by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val pages=remember { mutableStateListOf<File>().apply {addAll(pagePaths.map(::File).filter {it.isFile})} }
     fun persistPages(){pagePaths=ArrayList(pages.map {it.path})}
-    var liveCamera by rememberSaveable { mutableStateOf(false) }
+    var liveCamera by rememberSaveable { mutableStateOf(pages.isEmpty()) }
     var pendingPath by rememberSaveable { mutableStateOf<String?>(null) }
     var source by remember { mutableStateOf<Bitmap?>(null) }
     var corners by remember { mutableStateOf(listOf(Offset(.03f,.03f),Offset(.97f,.03f),Offset(.97f,.97f),Offset(.03f,.97f))) }
@@ -188,7 +188,7 @@ fun ScanScreen(store: Store,onClose:()->Unit,onSaved:(Document)->Unit) {
     }
     fun capture() {liveCamera=true}
     if(liveCamera) {
-        LiveDocumentCamera(directory,onBack={liveCamera=false},onFallback={liveCamera=false;if(androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)externalCapture() else error="Разрешите доступ к камере"},onCaptured={file ->
+        LiveDocumentCamera(directory,onBack={if(pages.isEmpty())onClose() else liveCamera=false},onFallback={liveCamera=false;if(androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)externalCapture() else error="Разрешите доступ к камере"},onCaptured={file ->
             liveCamera=false;busy=true
             scope.launch {
                 try {

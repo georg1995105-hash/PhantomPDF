@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.concurrent.Executors
@@ -80,14 +81,15 @@ fun LiveDocumentCamera(directory:File,onBack:()->Unit,onFallback:()->Unit,onCapt
             override fun onError(exception:ImageCaptureException){file.delete();if(live){capturing=false;failed=true}}
         })
     }
-    BackHandler(enabled=!capturing,onBack=onBack)
+    BackHandler { if(!capturing)onBack() }
     DisposableEffect(Unit){live=true;onDispose{live=false}}
     val view=preview
     DisposableEffect(granted,view,owner) {
         var active=true
         val worker=Executors.newSingleThreadExecutor()
         var provider:ProcessCameraProvider?=null
-        if(granted&&view!=null) {
+        if(granted&&view!=null) view.doOnLayout {
+            if(!active)return@doOnLayout
             val future=ProcessCameraProvider.getInstance(context)
             future.addListener({
                 if(active)try {
@@ -97,18 +99,24 @@ fun LiveDocumentCamera(directory:File,onBack:()->Unit,onFallback:()->Unit,onCapt
                     val analyzer=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                     var previous:Detection?=null
                     var stableSince=0L
+                    var lastAnalysis=0L
                     analyzer.setAnalyzer(worker){ frame ->
                         try {
-                            val result=detectFrame(frame)
                             val now=android.os.SystemClock.elapsedRealtime()
+                            if(now-lastAnalysis<120L)return@setAnalyzer
+                            lastAnalysis=now
+                            val result=detectFrame(frame)
                             val stable=result!=null&&previous!=null&&result.corners.indices.all{(result.corners[it]-previous!!.corners[it]).getDistance()<.025f}
                             if(!stable)stableSince=now
                             previous=result
                             val stableFor=now-stableSince
                             main.execute {
                                 if(active){
-                                    detection=result
-                                    if(result!=null&&stable&&stableFor>1000&&currentAuto)take()
+                                    val shown=detection
+                                    if(result==null || shown==null || result.corners.indices.any{(result.corners[it]-shown.corners[it]).getDistance()>.008f}) {
+                                        if(shown!=null || result!=null)detection=result
+                                    }
+                                    if(aligned&&result!=null&&stable&&stableFor>1000&&currentAuto)take()
                                 }
                             }
                         } catch(_:Exception){} finally{frame.close()}
@@ -126,31 +134,65 @@ fun LiveDocumentCamera(directory:File,onBack:()->Unit,onFallback:()->Unit,onCapt
         }
         onDispose{active=false;provider?.unbindAll();worker.shutdown();capture=null;camera=null}
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically){
-            TextButton(onClick=onBack,enabled=!capturing){Text("‹")}
-            Text("Сканер документов",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-            IconButton(enabled=camera?.cameraInfo?.hasFlashUnit()==true&&!capturing,onClick={flash=!flash;camera?.cameraControl?.enableTorch(flash)}){Text(if(flash)"⚡" else "ϟ")}
-        }
-        Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
-            if(granted&&!failed) {
-                AndroidView(factory={PreviewView(it).apply{scaleType=PreviewView.ScaleType.FILL_CENTER;implementationMode=PreviewView.ImplementationMode.COMPATIBLE;preview=this}},modifier=Modifier.fillMaxSize())
-                val outline=MaterialTheme.colorScheme.primary
-                if(aligned) detection?.let {d ->
-                    Canvas(Modifier.fillMaxSize()) {
-                        val points=d.corners.map{Offset(it.x*size.width,it.y*size.height)}
-                        points.indices.forEach{i->drawLine(outline,points[i],points[(i+1)%4],3.dp.toPx());drawCircle(outline,5.dp.toPx(),points[i])}
+    val colors=MaterialTheme.colorScheme
+    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+        if(granted&&!failed) {
+            AndroidView(
+                factory={PreviewView(it).apply {
+                    scaleType=PreviewView.ScaleType.FILL_CENTER
+                    implementationMode=PreviewView.ImplementationMode.COMPATIBLE
+                    preview=this
+                }},
+                modifier=Modifier.fillMaxSize()
+            )
+            if(aligned)detection?.let {d ->
+                Canvas(Modifier.fillMaxSize()) {
+                    val points=d.corners.map{Offset(it.x*size.width,it.y*size.height)}
+                    points.indices.forEach{i->
+                        drawLine(colors.primary,points[i],points[(i+1)%4],3.dp.toPx())
+                        drawCircle(colors.primary,5.dp.toPx(),points[i])
                     }
                 }
-            } else Column(horizontalAlignment=Alignment.CenterHorizontally) {
-                Text(if(!granted)"Камере нужен доступ" else "Не удалось запустить камеру")
-                TextButton(onClick={if(!granted)permission.launch(Manifest.permission.CAMERA) else onFallback()}){Text(if(!granted)"Разрешить" else "Открыть системную камеру")}
+            }
+        } else Column(Modifier.padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+            Text(if(!granted)"Камере нужен доступ" else "Не удалось запустить камеру")
+            TextButton(onClick={if(!granted)permission.launch(Manifest.permission.CAMERA) else onFallback()}) {
+                Text(if(!granted)"Разрешить" else "Открыть системную камеру")
             }
         }
-        Text(if(capturing)"Сохраняем снимок…" else if(detection!=null)"Документ обнаружен · держите ровно" else "Поместите документ целиком в кадр",color=if(detection!=null)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(verticalAlignment=Alignment.CenterVertically){Text("Автоматический захват",Modifier.weight(1f));Switch(auto,{auto=it},enabled=!capturing)}
-        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
-            Button(onClick=::take,shape=CircleShape,enabled=capture!=null&&!capturing,modifier=Modifier.size(72.dp),contentPadding=PaddingValues(0.dp)){Text("●",style=MaterialTheme.typography.headlineMedium)}
+        Surface(
+            modifier=Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+            color=colors.surface.copy(alpha=.92f)
+        ) {
+            Row(Modifier.statusBarsPadding().displayCutoutPadding().padding(horizontal=8.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                TextButton(onClick=onBack,enabled=!capturing){Text("‹")}
+                Text("Сканер документов",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                IconButton(enabled=camera?.cameraInfo?.hasFlashUnit()==true&&!capturing,onClick={
+                    flash=!flash;camera?.cameraControl?.enableTorch(flash)
+                }) {Text(if(flash)"⚡" else "ϟ")}
+            }
+        }
+        Surface(
+            modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            color=colors.surface.copy(alpha=.92f)
+        ) {
+            Column(Modifier.navigationBarsPadding().displayCutoutPadding().padding(horizontal=16.dp,vertical=10.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,
+                verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                if(granted&&!failed) {
+                    Text(if(capturing)"Сохраняем снимок…" else if(capture==null)"Запускаем камеру…" else if(detection!=null)"Документ обнаружен · держите ровно" else "Поместите документ целиком в кадр",
+                        color=if(detection!=null)colors.primary else colors.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Text("Автоматический захват",Modifier.weight(1f))
+                        Switch(auto,{auto=it},enabled=!capturing)
+                    }
+                    Button(onClick=::take,shape=CircleShape,enabled=capture!=null&&!capturing,
+                        modifier=Modifier.size(68.dp),contentPadding=PaddingValues(0.dp)) {
+                        Text("●",style=MaterialTheme.typography.headlineMedium)
+                    }
+                }
+            }
         }
     }
 }

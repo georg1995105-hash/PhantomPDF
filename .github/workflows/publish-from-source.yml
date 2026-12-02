@@ -56,9 +56,9 @@ jobs:
           result=$?
           grep -E '^e: |^w: |FAILURE:|^\* What went wrong:|Could not |error:|Lint found' "$RUNNER_TEMP/release-build.log" | tail -n 70 || true
           tail -n 100 "$RUNNER_TEMP/release-build.log"
-          if [ -f app/build/reports/lint-results-debug.txt ]; then
-            grep -B 1 -A 4 'Error:' app/build/reports/lint-results-debug.txt || true
-          fi
+          while IFS= read -r report; do
+            grep -B 1 -A 4 'Error:' "$report" || true
+          done < <(find app/build -name 'lint-results-debug.txt' -type f)
           exit "$result"
       - name: Sign and verify APK
         env:
@@ -101,7 +101,7 @@ jobs:
         if: github.ref_name != 'source'
         run: |
           set -euo pipefail
-          test "$GITHUB_REF_NAME" = "work/pdf-2.0"
+          test "$GITHUB_REF_NAME" = "work/pdf-2.0.1"
           git fetch origin source
           SOURCE_HEAD=$(git rev-parse origin/source)
           test "$(git merge-base "$GITHUB_SHA" "$SOURCE_HEAD")" = "$SOURCE_HEAD"
