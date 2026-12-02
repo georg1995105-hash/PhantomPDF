@@ -39,7 +39,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -322,6 +326,15 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
     var settings by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<Document?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    val searchFocus=remember { FocusRequester() }
+    val keyboard=LocalSoftwareKeyboardController.current
+    fun closeSearch() {
+        keyboard?.hide()
+        filter=""
+        searchOpen=false
+    }
+    BackHandler(enabled=searchOpen&&!settings) { closeSearch() }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf("Дата") }
@@ -331,12 +344,30 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
     if(settings) { SettingsScreen(store,{settings=false}); return }
     Column(Modifier.widthIn(max=720.dp).fillMaxWidth().fillMaxHeight().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_pdf_outline),null,Modifier.size(30.dp),tint=MaterialTheme.colorScheme.primary)
-            Text("Phantom PDF",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
-            IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
+            if(searchOpen) {
+                Icon(Icons.Default.Search,null,tint=MaterialTheme.colorScheme.primary)
+                TextField(
+                    value=filter,onValueChange={filter=it},
+                    modifier=Modifier.weight(1f).focusRequester(searchFocus),
+                    placeholder={Text("Поиск документов")},
+                    singleLine=true,
+                    colors=TextFieldDefaults.colors(
+                        focusedContainerColor=MaterialTheme.colorScheme.background,
+                        unfocusedContainerColor=MaterialTheme.colorScheme.background,
+                        focusedIndicatorColor=androidx.compose.ui.graphics.Color.Transparent,
+                        unfocusedIndicatorColor=androidx.compose.ui.graphics.Color.Transparent
+                    )
+                )
+                IconButton(onClick=::closeSearch) { Icon(Icons.Default.Close,"Закрыть поиск") }
+                LaunchedEffect(Unit) { searchFocus.requestFocus();keyboard?.show() }
+            } else {
+                Icon(painterResource(R.drawable.ic_pdf_outline),null,Modifier.size(30.dp),tint=MaterialTheme.colorScheme.primary)
+                Text("Phantom PDF",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                IconButton(onClick={searchOpen=true}) { Icon(Icons.Default.Search,"Поиск документов") }
+                IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
+            }
         }
         Text("Документы",Modifier.padding(top=12.dp,bottom=12.dp),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
-        OutlinedTextField(filter,{filter=it},Modifier.fillMaxWidth(),placeholder={Text("Поиск документов")},leadingIcon={Icon(Icons.Default.Search,null)},singleLine=true,shape=RoundedCornerShape(12.dp))
         Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
             Text(if(onlyFavorites) "Избранное" else "Недавние (${store.documents.size})",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
             Box { TextButton(onClick={sortMenu=true}) { Text(sort) }; DropdownMenu(sortMenu,{sortMenu=false}) { listOf("Дата","Имя","Размер").forEach { option -> DropdownMenuItem(text={Text(option)},onClick={sort=option;sortMenu=false}) } } }
@@ -348,7 +379,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
             Text(if(store.documents.isEmpty()) "Откройте первый PDF-файл" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
         } else LazyVerticalGrid(columns=GridCells.Adaptive(minSize=280.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=10.dp)) {
             items(items,key={it.id}) { d ->
-                Card(onClick={onDocument(d)},modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=if(d.id==selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(12.dp)) {
+                Card(onClick={keyboard?.hide();onDocument(d)},modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=if(d.id==selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(12.dp)) {
                     Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
                         DocumentPreview(store, d)
                         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
@@ -356,12 +387,12 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                             Text("${d.total} стр. · ${android.text.format.Formatter.formatFileSize(context,store.file(d.id).length())}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             LinearProgressIndicator(progress={(d.page+1).toFloat()/d.total.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth().padding(top=8.dp).height(3.dp))
                         }
-                        IconButton(onClick={store.toggleFavorite(d.id)},modifier=Modifier.size(40.dp)) { Text(if(d.id in store.favorites) "★" else "☆",color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.titleLarge) }
+                        IconButton(onClick={sharePdf(context,store,d)},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.Share,"Поделиться PDF",Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary) }
                         Box {
                             IconButton(onClick={menu=d.id},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert,"Действия") }
                             DropdownMenu(expanded=menu==d.id,onDismissRequest={menu=null}) {
                                 DropdownMenuItem(text={Text("Переименовать")},onClick={menu=null;rename=d})
-                                DropdownMenuItem(text={Text("Поделиться PDF")},onClick={menu=null;sharePdf(context,store,d)})
+                                DropdownMenuItem(text={Text(if(d.id in store.favorites) "Убрать из избранного" else "В избранное")},onClick={menu=null;store.toggleFavorite(d.id)})
                                 DropdownMenuItem(text={Text("Удалить из библиотеки")},onClick={menu=null;delete=d})
                             }
                         }
