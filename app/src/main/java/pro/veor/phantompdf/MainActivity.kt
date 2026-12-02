@@ -80,6 +80,13 @@ class Store(private val context: Context) {
     var theme by mutableStateOf((prefs.getString("theme","system") ?: "system").let { if(it == "dark") "navy" else it }); private set
     fun setThemeMode(value: String) { theme = value; prefs.edit().putString("theme",value).apply() }
     fun file(id: String) = File(dir, "$id.pdf")
+    private val thumbnails=object:android.util.LruCache<String,Bitmap>(4*1024*1024) {
+        override fun sizeOf(key:String,value:Bitmap):Int=value.allocationByteCount
+    }
+    suspend fun preview(id:String):Bitmap?=withContext(Dispatchers.IO) {
+        thumbnails.get(id) ?: runCatching { PdfPreviewSession(file(id)).use { it.render(0,120) } }.getOrNull()?.also { thumbnails.put(id,it) }
+    }
+
     fun highlights(id:String):List<PdfHighlight> = runCatching {
         val a=JSONArray(prefs.getString("highlights:$id","[]"))
         List(a.length()) { i -> val o=a.getJSONObject(i); PdfHighlight(o.getInt("page"),o.getInt("color"),o.getDouble("l").toFloat(),o.getDouble("t").toFloat(),o.getDouble("r").toFloat(),o.getDouble("b").toFloat()) }
@@ -120,7 +127,7 @@ class Store(private val context: Context) {
         prefs.edit().putString("docs",a.toString()).apply()
     }
     fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
-    fun remove(d: Document) { ocrDir(d.id).deleteRecursively(); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
+    fun remove(d: Document) { thumbnails.remove(d.id); ocrDir(d.id).deleteRecursively(); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
     suspend fun import(uri: Uri): Document = withContext(Dispatchers.IO) {
         val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: "Документ.pdf"
         val tmp = File.createTempFile("import-", ".tmp", dir)
@@ -336,12 +343,12 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     LaunchedEffect(current) { expanded=false }
     BackHandler(doc != null && !scanning) { if(expanded) expanded=false else current=null }
     if(scanning) { ScanScreen(store,onClose={scanning=false},onSaved={d -> store.upsert(d);current=d.id;scanning=false}); return }
-    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
         val launchPicker = { picker.launch(arrayOf("application/pdf")); Unit }
         val select: (Document)->Unit = { d -> store.upsert(d.copy(opened=System.currentTimeMillis())); current=d.id }
         val split = wide && !expanded
-        Row(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize().then(if(split || doc == null) Modifier.safeDrawingPadding() else Modifier)) {
             if(split || doc == null) Box(if(split) Modifier.width(340.dp).fillMaxHeight() else Modifier.weight(1f), contentAlignment=Alignment.TopCenter) {
                 LibraryScreen(store,launchPicker,select,current,onCamera={scanning=true})
             }
@@ -425,9 +432,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
 @Composable
 fun DocumentPreview(store: Store, doc: Document) {
     val preview by produceState<Bitmap?>(initialValue=null, doc.id) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { PdfPreviewSession(store.file(doc.id)).use { it.render(0, 120) } }.getOrNull()
-        }
+        value = store.preview(doc.id)
     }
     Surface(color=MaterialTheme.colorScheme.primaryContainer, shape=RoundedCornerShape(8.dp), modifier=Modifier.size(width=48.dp,height=62.dp)) {
         Box(contentAlignment=Alignment.Center) {
@@ -440,10 +445,8 @@ fun DocumentPreview(store: Store, doc: Document) {
 @Composable
 fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) -> Unit, onFullscreen: (Boolean)->Unit, embedded: Boolean = false, onExpand: () -> Unit = {}) {
     val colors = MaterialTheme.colorScheme
-    var controlsVisible by rememberSaveable { mutableStateOf(true) }
-    var showHint by rememberSaveable { mutableStateOf(true) }
-    LaunchedEffect(Unit) { delay(2600); showHint=false }
-    LaunchedEffect(controlsVisible) { onFullscreen(!controlsVisible) }
+    var selectionMode by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(embedded) { onFullscreen(!embedded) }
     DisposableEffect(Unit) { onDispose { onFullscreen(false) } }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -486,9 +489,9 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
     var pageInput by remember { mutableStateOf("") }
     val latestDoc by rememberUpdatedState(doc)
     val latestStore by rememberUpdatedState(store)
-    val latestToggle by rememberUpdatedState {
-        if (!embedded) controlsVisible = !controlsVisible
-        if (!controlsVisible) searching = false
+    val latestMenu by rememberUpdatedState { actions=true }
+    BackHandler(enabled=selectionMode) {
+        viewer?.clearTextSelection(); selectionMode=false; markerColor=null
     }
     val context = LocalContext.current.applicationContext
     LaunchedEffect(doc.id) {
@@ -519,30 +522,8 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
     fun go(target: Int) { viewer?.jumpTo(target.coerceIn(0, doc.total.coerceAtLeast(1) - 1), true) }
     fun previousSearch() { if (searchResults.isNotEmpty()) go(searchResults.lastOrNull { it < page } ?: searchResults.last()) }
     fun nextSearch() { if (searchResults.isNotEmpty()) go(searchResults.firstOrNull { it > page } ?: searchResults.first()) }
-    Column(Modifier.fillMaxSize()) {
-        if(controlsVisible) Surface(color=MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp)) {
-                Row(verticalAlignment=Alignment.CenterVertically) {
-                    TextButton(onClick=onBack){Text("‹ Назад")}
-                    Column(Modifier.weight(1f)) {
-                        Text(doc.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.SemiBold)
-                        Text("${page+1} / ${doc.total}",style=MaterialTheme.typography.bodySmall)
-                    }
-                    IconButton(onClick={searching=!searching}) { Icon(Icons.Default.Search,"Поиск") }
-                    IconButton(onClick={marks=true}) { Text("★",style=MaterialTheme.typography.titleLarge) }
-                    IconButton(onClick={actions=true}) { Icon(Icons.Default.MoreVert,"Действия с PDF") }
-                }
-                if(searching) {
-                    OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("Поиск по тексту PDF")},singleLine=true)
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Text(when { query.isBlank()->"Введите текст"; !searchReady -> "Подготовка поиска…"; searchResults.isEmpty() -> "Ничего не найдено"; else -> "Страниц с совпадениями: ${searchResults.size}" },Modifier.weight(1f).padding(start=8.dp),style=MaterialTheme.typography.bodySmall)
-                        TextButton(enabled=searchResults.isNotEmpty(),onClick=::previousSearch){Text("‹")}
-                        TextButton(enabled=searchResults.isNotEmpty(),onClick=::nextSearch){Text("›")}
-                    }
-                }
-            }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+    val paperColor=if(night) Color.Black else Color.White
+    Box(Modifier.fillMaxSize().background(paperColor)) {
             key(colors.primary, colors.surface, colors.background) { AndroidView(
                 modifier=Modifier.fillMaxSize().layout { measurable,constraints ->
                     val w=constraints.maxWidth;val h=constraints.maxHeight
@@ -551,8 +532,10 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                     layout(w,h){result.place((w-result.width)/2,(h-result.height)/2)}
                 }.graphicsLayer{rotationZ=rotation.toFloat()},
                 factory={ context ->
-                    PDFView(context, null).also { pdf ->
-                        pdf.setBackgroundColor(colors.background.toArgb())
+                    ReaderGestureHost(context).also { host ->
+                        val pdf=host.pdf
+                        host.onMenu={latestMenu()}
+                        pdf.setBackgroundColor(paperColor.toArgb())
                         viewer = pdf
                         pdf.fromFile(store.file(doc.id))
                             .defaultPage(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1))
@@ -561,9 +544,9 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                             .enableSwipe(true)
                             .swipeHorizontal(false)
                             .enableDoubletap(true)
-                            .pageFitPolicy(FitPolicy.WIDTH)
+                            .pageFitPolicy(FitPolicy.BOTH)
                             .fitEachPage(true)
-                            .pageSeparatorSpacing(6)
+                            .pageSeparatorSpacing(0)
                             .enableTextSelection(true)
                             .selectionPopupEnabled(true)
                             .selectionPopupText(if(markerColor==null) "Копировать" else "Выделить")
@@ -596,49 +579,89 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                                     }
                                 }
                             }
-                            .onTap { latestToggle(); true }
+                            .onTap { false }
                             .onError { onError("Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем.") }
                             .load()
                     }
-                },update={it.setSelectionPopupText(if(markerColor==null) "Копировать" else "Выделить")}
+                },update={host ->
+                    host.selectionMode=selectionMode
+                    host.onMenu={latestMenu()}
+                    host.updateSelectionLabel(if(markerColor==null) "Копировать" else "Выделить")
+                }
             ) }
-            if(showHint && !controlsVisible) Surface(
-                modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=24.dp),
-                shape=RoundedCornerShape(18.dp), color=MaterialTheme.colorScheme.inverseSurface.copy(alpha=.88f)
+        if(selectionMode) {
+            Surface(
+                modifier=Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp),
+                color=colors.surfaceContainerHigh,
+                shape=RoundedCornerShape(24.dp)
             ) {
-                Text("Коснитесь для меню • удерживайте текст для копирования",Modifier.padding(horizontal=16.dp,vertical=9.dp),color=MaterialTheme.colorScheme.inverseOnSurface,style=MaterialTheme.typography.bodySmall)
-            }
-        }
-        if(controlsVisible) Surface(color=MaterialTheme.colorScheme.surface,shadowElevation=4.dp) {
-            Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly) {
-                TextButton(onClick={pageInput=(page+1).toString();jump=true}){Text("Стр. ${page+1}")}
-                TextButton(onClick={store.upsert(doc.copy(marks=if(page in doc.marks)doc.marks-page else doc.marks+page))}){Text(if(page in doc.marks)"★" else "☆",style=MaterialTheme.typography.titleLarge)}
-                TextButton(onClick={viewer?.let { it.zoomTo((it.zoom-.25f).coerceAtLeast(it.minZoom));zoom=it.zoom }}){Text("−")}
-                Text("${(zoom*100).roundToInt()}%",style=MaterialTheme.typography.labelMedium)
-                TextButton(onClick={viewer?.let { it.zoomTo((it.zoom+.25f).coerceAtMost(it.maxZoom));zoom=it.zoom }}){Text("+")}
+                TextButton(onClick={viewer?.clearTextSelection();selectionMode=false;markerColor=null}) {
+                    Text("Готово")
+                }
             }
         }
     }
-    if(actions) AlertDialog(onDismissRequest={actions=false},title={Text("Действия с PDF")},text={Column {
-        TextButton(onClick={actions=false;markerDialog=true}) {Text("Выделить маркером")}
-        TextButton(onClick={actions=false;recognizing=true}) {Text("Распознать текст")}
-        TextButton(onClick={actions=false;exporting=true}) {Text("Сохранить как изображение")}
-        TextButton(onClick={actions=false;rotation=(rotation+90)%360;store.saveRotation(doc.id,rotation)}) {Text("Повернуть страницу")}
-        TextButton(onClick={actions=false;night=!night;store.saveNight(doc.id,night);viewer?.setNightMode(night)}) {Text(if(night) "Дневной режим" else "Ночной режим")}
-        TextButton(onClick={actions=false;rename=true}) {Text("Переименовать")}
-        TextButton(onClick={actions=false;sharePdf(activityContext,store,doc)}) {Text("Поделиться PDF")}
-        TextButton(onClick={actions=false;searching=false;if(embedded) onExpand() else controlsVisible=false}) {Text("Полноэкранный режим")}
-    }},confirmButton={TextButton(onClick={actions=false}){Text("Закрыть меню")}})
+    if(actions) AlertDialog(
+        onDismissRequest={actions=false},
+        title={Column {
+            Text("Действия с PDF")
+            Text(doc.name,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+        }},
+        text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+                TextButton(onClick={viewer?.let{it.zoomTo((it.zoom-.25f).coerceAtLeast(it.minZoom));zoom=it.zoom}}){Text("−")}
+                Text("${(zoom*100).roundToInt()}%")
+                TextButton(onClick={viewer?.let{it.zoomTo((it.zoom+.25f).coerceAtMost(it.maxZoom));zoom=it.zoom}}){Text("+")}
+            }
+            Row(Modifier.fillMaxWidth()) {
+                TextButton(onClick={actions=false;viewer?.let{it.zoomTo(it.minZoom);it.jumpTo(page,false);zoom=it.zoom}},modifier=Modifier.weight(1f)){Text("Целиком")}
+                TextButton(onClick={actions=false;viewer?.let{it.fitToWidth(page);zoom=it.zoom}},modifier=Modifier.weight(1f)){Text("По ширине")}
+            }
+            HorizontalDivider()
+            TextButton(onClick={actions=false;pageInput=(page+1).toString();jump=true}) {Text("Страница ${page+1} из ${doc.total}")}
+            TextButton(onClick={actions=false;searching=true}) {Text("Поиск по документу")}
+            TextButton(onClick={actions=false;markerColor=null;selectionMode=true;android.widget.Toast.makeText(activityContext,"Удерживайте текст для выделения",android.widget.Toast.LENGTH_SHORT).show()}) {Text("Выделить и копировать текст")}
+            TextButton(onClick={actions=false;markerDialog=true}) {Text("Выделить маркером")}
+            TextButton(onClick={store.upsert(doc.copy(marks=if(page in doc.marks)doc.marks-page else doc.marks+page));actions=false}) {Text(if(page in doc.marks) "Удалить закладку" else "Добавить закладку")}
+            TextButton(onClick={actions=false;marks=true}) {Text("Закладки")}
+            TextButton(onClick={actions=false;recognizing=true}) {Text("Распознать текст")}
+            TextButton(onClick={actions=false;exporting=true}) {Text("Сохранить как изображение")}
+            TextButton(onClick={actions=false;rotation=(rotation+90)%360;store.saveRotation(doc.id,rotation)}) {Text("Повернуть страницу")}
+            TextButton(onClick={actions=false;night=!night;store.saveNight(doc.id,night);viewer?.apply{setNightMode(night);setBackgroundColor(if(night) android.graphics.Color.BLACK else android.graphics.Color.WHITE)}}) {Text(if(night) "Дневной режим" else "Ночной режим")}
+            TextButton(onClick={actions=false;rename=true}) {Text("Переименовать")}
+            TextButton(onClick={actions=false;sharePdf(activityContext,store,doc)}) {Text("Поделиться PDF")}
+            if(embedded) TextButton(onClick={actions=false;onExpand()}) {Text("Полноэкранный режим")}
+            TextButton(onClick={actions=false;onBack()}) {Text("Назад к документам")}
+        }},
+        confirmButton={TextButton(onClick={actions=false}){Text("Закрыть")}}
+    )
+    if(searching) AlertDialog(
+        onDismissRequest={searching=false},
+        title={Text("Поиск по документу")},
+        text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("Введите текст")},singleLine=true)
+            Text(when {
+                query.isBlank()->"Введите текст"
+                !searchReady->"Подготовка поиска…"
+                searchResults.isEmpty()->"Совпадений пока нет"
+                else->"Страниц с совпадениями: ${searchResults.size}"
+            },style=MaterialTheme.typography.bodySmall)
+            LazyColumn(Modifier.heightIn(max=260.dp)) {
+                items(searchResults){p -> TextButton(onClick={go(p);searching=false}){Text("Страница ${p+1}")}}
+            }
+        }},
+        confirmButton={TextButton(onClick={searching=false}){Text("Закрыть")}}
+    )
     if(markerDialog) AlertDialog(onDismissRequest={markerDialog=false},title={Text("Цвет маркера")},text={Column {
-        listOf("Жёлтый" to 0xFFFFFF00.toInt(),"Зелёный" to 0xFF50D890.toInt(),"Розовый" to 0xFFF080B0.toInt(),"Голубой" to 0xFF66C8FF.toInt()).forEach { (label,color) -> TextButton(onClick={markerColor=color;markerDialog=false;android.widget.Toast.makeText(activityContext,"Удерживайте текст и нажмите «Выделить»",android.widget.Toast.LENGTH_LONG).show()}){Text(label,color=Color(color))} }
-        TextButton(onClick={markerColor=null;markerDialog=false}){Text("Режим копирования")}
+        listOf("Жёлтый" to 0xFFFFFF00.toInt(),"Зелёный" to 0xFF50D890.toInt(),"Розовый" to 0xFFF080B0.toInt(),"Голубой" to 0xFF66C8FF.toInt()).forEach { (label,color) -> TextButton(onClick={markerColor=color;selectionMode=true;markerDialog=false;android.widget.Toast.makeText(activityContext,"Удерживайте текст и нажмите «Выделить»",android.widget.Toast.LENGTH_LONG).show()}){Text(label,color=Color(color))} }
+        TextButton(onClick={markerColor=null;selectionMode=true;markerDialog=false}){Text("Режим копирования")}
         TextButton(onClick={highlights=highlights.filterNot { it.page==page };store.saveHighlights(doc.id,highlights);viewer?.invalidate();markerDialog=false}){Text("Очистить выделения страницы")}
     }},confirmButton={TextButton(onClick={markerDialog=false}){Text("Закрыть")}})
     if(rename) RenameDocument(doc,{rename=false},{name -> store.upsert(doc.copy(name=name));rename=false})
     if(exporting) ExportImages(store,doc,page,{exporting=false})
     if(recognizing) RecognizePage(store,doc,page,{recognizing=false})
     if(marks) AlertDialog(onDismissRequest={marks=false},title={Text("Закладки")},text={
-        if(doc.marks.isEmpty()) Text("Нажмите ☆ внизу экрана, чтобы сохранить страницу.")
+        if(doc.marks.isEmpty()) Text("Удерживайте страницу и выберите «Добавить закладку».")
         else LazyColumn(Modifier.heightIn(max=360.dp)) {items(doc.marks.sorted()){p->TextButton(onClick={go(p);marks=false}){Text("Страница ${p+1}")}}}
     },confirmButton={TextButton(onClick={marks=false}){Text("Закрыть")}})
     if(jump) AlertDialog(onDismissRequest={jump=false},title={Text("Перейти на страницу")},text={OutlinedTextField(pageInput,{pageInput=it.filter(Char::isDigit)},singleLine=true,label={Text("1–${doc.total}")})},confirmButton={TextButton(enabled=(pageInput.toIntOrNull() ?: 0) in 1..doc.total,onClick={go(pageInput.toInt()-1);jump=false}){Text("Перейти")}},dismissButton={TextButton(onClick={jump=false}){Text("Отмена")}})
