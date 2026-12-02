@@ -1,0 +1,8 @@
+{
+  "versionCode": 2,
+  "versionName": "1.0.1",
+  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-1.0.1.apk",
+  "sha256": "db4991807ad9933b03a503f52e2f9d807e39b47427f2f21f9df0ae00b65fb0d6",
+  "size": 2021478,
+  "notes": "Полноэкранное чтение, меню по касанию, открытие PDF из мессенджеров, защищённое OTA-обновление."
+}
