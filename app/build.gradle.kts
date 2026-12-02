@@ -34,5 +34,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material:material-icons-core")
-    implementation("com.infomaniak.pdfview:android-pdfview:3.2.20")
+    implementation("com.infomaniak.pdfview:android-pdfview:3.2.18")
 }
