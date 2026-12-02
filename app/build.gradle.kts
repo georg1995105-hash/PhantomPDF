@@ -15,8 +15,8 @@ android {
         applicationId = "pro.veor.phantompdf"
         minSdk = 23
         targetSdk = 36
-        versionCode = 8
-        versionName = "2.0.1"
+        versionCode = 9
+        versionName = "2.0.2"
     }
     buildTypes {
         release {
@@ -44,7 +44,7 @@ dependencies {
     implementation("androidx.camera:camera-view:1.4.2")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
-    implementation("com.infomaniak.pdfview:android-pdfview:3.2.18")
+    implementation("com.infomaniak.pdfview:android-pdfview:3.2.20")
 }
 
 // The two OCR models are packaged into the APK; no runtime download or network access.
