@@ -71,10 +71,10 @@ jobs:
           PY
           # Store credentials only in the masked runner environment.
           eval "$(python3 - <<'PY'
-          import json, os
+          import json, os, shlex
           b=json.loads(os.environ["SIGNING_BUNDLE"])
-          print("PDF_KS_PASSWORD=" + b["password"])
-          print("PDF_KS_ALIAS=" + b["alias"])
+          print("export PDF_KS_PASSWORD=" + shlex.quote(b["password"]))
+          print("export PDF_KS_ALIAS=" + shlex.quote(b["alias"]))
           PY
           )"
           echo "::add-mask::$PDF_KS_PASSWORD"
