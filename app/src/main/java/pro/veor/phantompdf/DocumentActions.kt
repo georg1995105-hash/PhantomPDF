@@ -41,21 +41,30 @@ fun ExportImages(store: Store, doc: Document, page: Int, dismiss: () -> Unit) {
     val scope=rememberCoroutineScope()
     var png by remember { mutableStateOf(true) }
     var high by remember { mutableStateOf(true) }
+    var all by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(if(png) "image/png" else "image/jpeg")) { uri ->
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(if(all) "application/zip" else if(png) "image/png" else "image/jpeg")) { uri ->
         if(uri!=null) {
             busy=true
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
                         PdfPreviewSession(store.file(doc.id)).use { renderer ->
-                            val bitmap=renderer.render(page,if(high) 2000 else 1200)
-                            try {
-                                context.contentResolver.openOutputStream(uri,"w")?.use { out ->
-                                    check(bitmap.compress(if(png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,if(high) 95 else 80,out))
-                                } ?: error("Не удалось открыть файл")
-                            } finally { bitmap.recycle() }
+                            fun writePage(index:Int,out:java.io.OutputStream) {
+                                val bitmap=renderer.render(index,if(high) 2000 else 1200)
+                                try { check(bitmap.compress(if(png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,if(high) 95 else 80,out)) }
+                                finally { bitmap.recycle() }
+                            }
+                            context.contentResolver.openOutputStream(uri,"w")?.use { out ->
+                                if(all) java.util.zip.ZipOutputStream(out).use { zip ->
+                                    repeat(renderer.count) { index ->
+                                        coroutineContext.ensureActive()
+                                        zip.putNextEntry(java.util.zip.ZipEntry("page-%04d.%s".format(index+1,if(png)"png" else "jpg")))
+                                        writePage(index,zip);zip.closeEntry()
+                                    }
+                                } else writePage(page,out)
+                            } ?: error("Не удалось открыть файл")
                         }
                     }
                     Toast.makeText(context,"Изображение сохранено",Toast.LENGTH_SHORT).show()
@@ -66,13 +75,15 @@ fun ExportImages(store: Store, doc: Document, page: Int, dismiss: () -> Unit) {
             }
         }
     }
-    AlertDialog(onDismissRequest={if(!busy)dismiss()},title={Text("Сохранить страницу ${page+1}")},text={
+    AlertDialog(onDismissRequest={if(!busy)dismiss()},title={Text("Сохранить как изображение")},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Row { FilterChip(!all,{all=false},{Text("Стр. ${page+1}")}); Spacer(Modifier.width(8.dp)); FilterChip(all,{all=true},{Text("Все страницы")}) }
+            if(all) Text("Все изображения в одном ZIP-архиве",style=MaterialTheme.typography.bodySmall)
             Row { FilterChip(png,{png=true},{Text("PNG")}); Spacer(Modifier.width(8.dp)); FilterChip(!png,{png=false},{Text("JPEG")}) }
             Row { FilterChip(!high,{high=false},{Text("Стандартное")}); Spacer(Modifier.width(8.dp)); FilterChip(high,{high=true},{Text("Высокое")}) }
             if(busy) LinearProgressIndicator()
             error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
         }
-    },confirmButton={TextButton(enabled=!busy,onClick={picker.launch(doc.name.substringBeforeLast(".") + "-${page+1}." + if(png) "png" else "jpg")}){Text("Сохранить")}},
+    },confirmButton={TextButton(enabled=!busy,onClick={picker.launch(doc.name.substringBeforeLast(".") + if(all) "-pages.zip" else "-${page+1}." + if(png) "png" else "jpg")}){Text("Сохранить")}},
     dismissButton={TextButton(enabled=!busy,onClick=dismiss){Text("Отмена")}})
 }

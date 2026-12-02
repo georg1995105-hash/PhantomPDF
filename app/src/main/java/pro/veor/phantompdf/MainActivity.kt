@@ -258,6 +258,7 @@ class MainActivity : ComponentActivity() {
 fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullscreen: (Boolean)->Unit) {
     var current by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var scanning by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     fun open(uris: List<Uri>) {
@@ -286,7 +287,8 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     val doc = store.documents.firstOrNull { it.id == current }
     var expanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(current) { expanded=false }
-    BackHandler(doc != null) { if(expanded) expanded=false else current=null }
+    BackHandler(doc != null && !scanning) { if(expanded) expanded=false else current=null }
+    if(scanning) { ScanScreen(store,onClose={scanning=false},onSaved={d -> store.upsert(d);current=d.id;scanning=false}); return }
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
         val wide = maxWidth >= 840.dp
         val launchPicker = { picker.launch(arrayOf("application/pdf")); Unit }
@@ -294,7 +296,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
         val split = wide && !expanded
         Row(Modifier.fillMaxSize()) {
             if(split || doc == null) Box(if(split) Modifier.width(340.dp).fillMaxHeight() else Modifier.weight(1f), contentAlignment=Alignment.TopCenter) {
-                LibraryScreen(store,launchPicker,select,current)
+                LibraryScreen(store,launchPicker,select,current,onCamera={scanning=true})
             }
             if(split) VerticalDivider()
             if(doc != null) Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -311,7 +313,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
 }
 
 @Composable
-fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null) {
+fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null, onCamera: () -> Unit = {}) {
     var settings by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf<Document?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
@@ -362,7 +364,10 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
             }
         }
         Spacer(Modifier.height(8.dp))
-        Button(onClick=onOpen,modifier=Modifier.fillMaxWidth().height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть PDF") }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Button(onClick=onOpen,modifier=Modifier.weight(1f).height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть PDF") }
+            FilledTonalButton(onClick=onCamera,modifier=Modifier.width(64.dp).height(54.dp),shape=RoundedCornerShape(14.dp),contentPadding=PaddingValues(0.dp)) { Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_camera),"Сканер документов",Modifier.size(24.dp)) }
+        }
         Spacer(Modifier.height(12.dp))
     }
     if(settings) AlertDialog(onDismissRequest={settings=false},title={Text("Настройки")},text={
