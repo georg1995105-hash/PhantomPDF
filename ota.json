@@ -1,8 +1,8 @@
 {
-  "versionCode": 5,
-  "versionName": "1.1.0",
-  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-1.1.0.apk",
-  "sha256": "6cdd817fb5e9f83141ae81902f90312b27e33e681b8c753577163ab8a32cd3d1",
-  "size": 25215574,
-  "notes": "Новый компактный интерфейс Phantom PDF, двухпанельный режим планшета, избранное и настройки."
+  "versionCode": 6,
+  "versionName": "1.1.1",
+  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-1.1.1.apk",
+  "sha256": "5245861d2b3113d2d76f0c193f2268c77adfb5e7b0e0645e123ada50bb92a1db",
+  "size": 25215630,
+  "notes": "Единые цвета выбранной темы для меню, диалогов, иконок и выделения PDF. Убрана лишняя надпись на главном экране."
 }
