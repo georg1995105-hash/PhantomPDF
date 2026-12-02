@@ -1,8 +1,8 @@
 {
-  "versionCode": 6,
-  "versionName": "1.1.1",
-  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-1.1.1.apk",
-  "sha256": "5245861d2b3113d2d76f0c193f2268c77adfb5e7b0e0645e123ada50bb92a1db",
-  "size": 25215630,
-  "notes": "Единые цвета выбранной темы для меню, диалогов, иконок и выделения PDF. Убрана лишняя надпись на главном экране."
+  "versionCode": 7,
+  "versionName": "2.0.0",
+  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-2.0.0.apk",
+  "sha256": "5fcb66ff2aaf1a33bb9cd7b92f8cc7c0cd2c5314a2fc8ff8b2ddff738513faf1",
+  "size": 58746283,
+  "notes": "Обновлённая библиотека и семь тем, умный локальный сканер, OCR русского и английского, маркеры, ночной режим и экспорт страниц."
 }
