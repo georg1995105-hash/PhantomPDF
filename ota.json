@@ -1,8 +1,8 @@
 {
-  "versionCode": 3,
-  "versionName": "1.0.2",
-  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-1.0.2.apk",
-  "sha256": "7c6f186aaeb563f667bc79435bc59ca13037f893800ed73bd698e5a387c5acd6",
-  "size": 2021478,
-  "notes": "Улучшена проверка обновлений: актуальные метаданные без устаревшего кеша, явная кнопка «Обновления» и повторная загрузка при очистке кеша."
+  "versionCode": 4,
+  "versionName": "1.0.3",
+  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-1.0.3.apk",
+  "sha256": "4916cf01852d47cfb92ced10f9e219c31121825251cad300eb3169e299aeddf4",
+  "size": 25150038,
+  "notes": "Выделение и копирование текста прямо в PDF, автономный поиск, поддержка Android 6+ и улучшенная адаптация для телефона и планшета."
 }
