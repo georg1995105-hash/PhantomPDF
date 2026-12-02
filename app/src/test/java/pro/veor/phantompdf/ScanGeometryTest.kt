@@ -26,4 +26,17 @@ class ScanGeometryTest {
     @Test fun badDimensionsRejected() {
         assertNull(detectDocument(IntArray(5),96,96,true))
     }
+
+    @Test fun ignoresDisconnectedBrightNoise() {
+        val p=IntArray(96*96){30}
+        for(y in 16..79)for(x in 20..75)p[y*96+x]=220
+        for(y in 3..6)for(x in 3..6)p[y*96+x]=255
+        val c=detectDocument(p,96,96,true)!!.corners
+        assertTrue(c[0].x>.19f&&c[0].y>.15f)
+    }
+    @Test fun detectsCompactCard() {
+        val p=IntArray(96*96){30}
+        for(y in 30..63)for(x in 25..70)p[y*96+x]=240
+        assertNotNull(detectDocument(p,96,96,true))
+    }
 }

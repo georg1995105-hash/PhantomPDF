@@ -17,6 +17,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.ui.res.painterResource
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -32,7 +39,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.infomaniak.lib.pdfview.PDFView
 import com.infomaniak.lib.pdfview.util.FitPolicy
-import com.shockwave.pdfium.PdfiumCore
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -103,12 +113,25 @@ class Store(private val context: Context) {
         val tmp=File.createTempFile("ocr-",".tmp",target.parentFile)
         try {tmp.writeText(text);check(tmp.renameTo(target))}finally{tmp.delete()}
     }
+    var trimWhiteMargins by mutableStateOf(prefs.getBoolean("trimWhiteMargins",true)); private set
+    fun updateTrimWhiteMargins(value:Boolean) {
+        trimWhiteMargins=value
+        prefs.edit().putBoolean("trimWhiteMargins",value).apply()
+    }
     fun readerZoom(id: String) = prefs.getFloat("zoom:$id",1f)
+    fun savePage(id:String,page:Int) {
+        val current=documents.firstOrNull{it.id==id}?:return
+        if(current.page!=page)upsert(current.copy(page=page))
+    }
     fun readerOffset(id: String) = prefs.getFloat("offset:$id",-1f)
     fun readerRotation(id:String)=prefs.getInt("rotation:$id",0)
     fun saveRotation(id:String,rotation:Int){prefs.edit().putInt("rotation:$id",rotation).apply()}
     fun readerNight(id: String) = prefs.getBoolean("night:$id",false)
-    fun saveReader(id: String, zoom: Float, offset: Float) { prefs.edit().putFloat("zoom:$id",zoom).putFloat("offset:$id",offset).apply() }
+    fun saveReader(id: String, zoom: Float, offset: Float) {
+        if(!zoom.isFinite())return
+        prefs.edit().putFloat("zoom:$id",zoom.coerceIn(1f,5f))
+            .putFloat("offset:$id",if(offset.isFinite()&&offset>=0f)offset.coerceIn(0f,1f) else -1f).apply()
+    }
     fun saveNight(id: String, night: Boolean) { prefs.edit().putBoolean("night:$id",night).apply() }
     private fun load(): List<Document> = runCatching {
         val array = JSONArray(prefs.getString("docs", "[]"))
@@ -140,10 +163,12 @@ class Store(private val context: Context) {
                 }
             } ?: error("Не удалось открыть файл")
             val id = hash.digest().joinToString("") { "%02x".format(it) }
-            val count = openRenderer(tmp).use { it.pageCount }
-            require(count > 0) { "В документе нет страниц" }
-            if (!file(id).exists()) check(tmp.renameTo(file(id))) { "Не удалось сохранить файл" }
             val previous = withContext(Dispatchers.Main) { documents.firstOrNull { it.id == id } }
+            val target=file(id)
+            val count=if(previous!=null&&previous.total>0&&target.isFile) previous.total
+                else openRenderer(tmp).use { it.pageCount }
+            require(count > 0) { "В документе нет страниц" }
+            if (!target.exists()) check(tmp.renameTo(target)) { "Не удалось сохранить файл" }
             (previous ?: Document(id,name,total=count)).copy(opened=System.currentTimeMillis())
         } finally { tmp.delete() }
     }
@@ -172,60 +197,6 @@ class PdfPreviewSession(file: File) : AutoCloseable {
         }
     }
     @Synchronized override fun close() { if(!closed) { closed = true; renderer.close() } }
-}
-
-/**
- * Pdfium text access works on Android 6+ and keeps document-wide search independent
- * from the visual PDF component. Selection itself is performed directly by PDFView.
- */
-class PdfTextIndex(context: Context, file: File) : AutoCloseable {
-    private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    private val core = PdfiumCore(context.applicationContext)
-    private val document = try {core.newDocument(descriptor)} catch(e:Exception){descriptor.close();throw e}
-    private var closed = false
-    val count = core.getPageCount(document)
-
-    @Synchronized fun highlight(page:Int, selected:String, color:Int):List<PdfHighlight> {
-        check(!closed)
-        core.openPage(document,page)
-        core.openTextPage(document,page)
-        try {
-            val text=core.getPageText(document,page)
-            val start=text.indexOf(selected)
-            require(start>=0 && text.indexOf(selected,start+1)<0) { "Выделите уникальный фрагмент текста" }
-            val dim=10000
-            return (start until minOf(start+selected.length,core.getPageTextCount(document,page))).mapNotNull { index ->
-                val box=core.getCharBox(document,page,index) ?: return@mapNotNull null
-                val rect=core.mapRectToDevice(document,page,0,0,dim,dim,0,box) ?: return@mapNotNull null
-                rect.sort()
-                if(rect.width()<=0 || rect.height()<=0) null else PdfHighlight(page,color,rect.left/dim,rect.top/dim,rect.right/dim,rect.bottom/dim)
-            }
-        } finally {core.closeTextPage(document,page)}
-    }
-    @Synchronized fun findPages(query: String): List<Int> {
-        check(!closed)
-        val needle = query.trim()
-        if (needle.isEmpty()) return emptyList()
-        return buildList {
-            repeat(count) { page ->
-                core.openPage(document, page)
-                core.openTextPage(document, page)
-                try {
-                    if (core.getPageText(document, page).contains(needle, ignoreCase = true)) add(page)
-                } finally {
-                    core.closeTextPage(document, page)
-                }
-            }
-        }
-    }
-
-    @Synchronized override fun close() {
-        if (!closed) {
-            closed = true
-            core.closeDocument(document)
-            descriptor.close()
-        }
-    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -284,8 +255,7 @@ class MainActivity : ComponentActivity() {
     private fun setReaderFullscreen(fullscreen: Boolean) {
         WindowCompat.getInsetsController(window,window.decorView).apply {
             systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if(fullscreen) hide(WindowInsetsCompat.Type.systemBars())
-            else show(WindowInsetsCompat.Type.systemBars())
+            show(WindowInsetsCompat.Type.systemBars())
         }
     }
     private fun pdfUris(i: Intent): List<Uri> {
@@ -348,13 +318,13 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
         val launchPicker = { picker.launch(arrayOf("application/pdf")); Unit }
         val select: (Document)->Unit = { d -> store.upsert(d.copy(opened=System.currentTimeMillis())); current=d.id }
         val split = wide && !expanded
-        Row(Modifier.fillMaxSize().then(if(split || doc == null) Modifier.safeDrawingPadding() else Modifier)) {
+        Row(Modifier.fillMaxSize().safeDrawingPadding()) {
             if(split || doc == null) Box(if(split) Modifier.width(340.dp).fillMaxHeight() else Modifier.weight(1f), contentAlignment=Alignment.TopCenter) {
                 LibraryScreen(store,launchPicker,select,current,onCamera={scanning=true})
             }
             if(split) VerticalDivider()
             if(doc != null) Box(Modifier.weight(1f).fillMaxHeight()) {
-                key(doc.id,split) { Reader(store,doc,onBack={if(expanded) expanded=false else current=null},onError={error=it; current=null},onFullscreen={onFullscreen(it && !split)},embedded=split,onExpand={expanded=!expanded}) }
+                key(doc.id,split) { Reader(store,doc,onBack={if(expanded) expanded=false else current=null},onError={error=it; current=null},onFullscreen={onFullscreen(false)},embedded=split,onExpand={expanded=!expanded}) }
             } else if(split) Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center) {
                 Text("Выберите документ",color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -370,7 +340,29 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
 fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null, onCamera: () -> Unit = {}) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<Document?>(null) }
+    val deleteScope=rememberCoroutineScope()
+    val snackbar=remember { SnackbarHostState() }
+    val hidden=remember { mutableStateListOf<String>() }
+    fun confirmDelete(document:Document) {
+        if(document.id in hidden)return
+        hidden.add(document.id)
+        deleteScope.launch {
+            try {
+                val result=snackbar.showSnackbar("Документ удалён из списка","Отменить",duration=SnackbarDuration.Long)
+                if(result==SnackbarResult.Dismissed)store.documents.firstOrNull{it.id==document.id}?.let(store::remove)
+            } finally {hidden.remove(document.id)}
+        }
+    }
     var filter by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    val searchFocus=remember { FocusRequester() }
+    val keyboard=LocalSoftwareKeyboardController.current
+    fun closeSearch() {
+        keyboard?.hide()
+        filter=""
+        searchOpen=false
+    }
+    BackHandler(enabled=searchOpen&&!settings) { closeSearch() }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf("Дата") }
@@ -380,24 +372,42 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
     if(settings) { SettingsScreen(store,{settings=false}); return }
     Column(Modifier.widthIn(max=720.dp).fillMaxWidth().fillMaxHeight().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_pdf_outline),null,Modifier.size(30.dp),tint=MaterialTheme.colorScheme.primary)
-            Text("Phantom PDF",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
-            IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
+            if(searchOpen) {
+                Icon(Icons.Default.Search,null,tint=MaterialTheme.colorScheme.primary)
+                TextField(
+                    value=filter,onValueChange={filter=it},
+                    modifier=Modifier.weight(1f).focusRequester(searchFocus),
+                    placeholder={Text("Поиск документов")},
+                    singleLine=true,
+                    colors=TextFieldDefaults.colors(
+                        focusedContainerColor=MaterialTheme.colorScheme.background,
+                        unfocusedContainerColor=MaterialTheme.colorScheme.background,
+                        focusedIndicatorColor=androidx.compose.ui.graphics.Color.Transparent,
+                        unfocusedIndicatorColor=androidx.compose.ui.graphics.Color.Transparent
+                    )
+                )
+                IconButton(onClick=::closeSearch) { Icon(Icons.Default.Close,"Закрыть поиск") }
+                LaunchedEffect(Unit) { searchFocus.requestFocus();keyboard?.show() }
+            } else {
+                Icon(painterResource(R.drawable.ic_pdf_outline),null,Modifier.size(30.dp),tint=MaterialTheme.colorScheme.primary)
+                Text("Phantom PDF",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                IconButton(onClick={searchOpen=true}) { Icon(Icons.Default.Search,"Поиск документов") }
+                IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
+            }
         }
-        Text("Документы",Modifier.padding(top=12.dp,bottom=12.dp),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
-        OutlinedTextField(filter,{filter=it},Modifier.fillMaxWidth(),placeholder={Text("Поиск документов")},leadingIcon={Icon(Icons.Default.Search,null)},singleLine=true,shape=RoundedCornerShape(12.dp))
-        Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(if(onlyFavorites) "Избранное" else "Недавние (${store.documents.size})",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+        Text("Документы",Modifier.padding(top=8.dp,bottom=2.dp),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text(if(onlyFavorites) "Избранное" else "Недавние (${store.documents.count{it.id !in hidden}})",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
             Box { TextButton(onClick={sortMenu=true}) { Text(sort) }; DropdownMenu(sortMenu,{sortMenu=false}) { listOf("Дата","Имя","Размер").forEach { option -> DropdownMenuItem(text={Text(option)},onClick={sort=option;sortMenu=false}) } } }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(!onlyFavorites,{onlyFavorites=false},{Text("Все документы")}); FilterChip(onlyFavorites,{onlyFavorites=true},{Text("Избранное")}) }
-        val filtered = store.documents.filter { it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) }
+        val filtered = store.documents.filter { it.id !in hidden && it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) }
         val items = when(sort) { "Имя" -> filtered.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }; "Размер" -> filtered.sortedByDescending { store.file(it.id).length() }; else -> filtered.sortedByDescending { it.opened } }
         if(items.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
             Text(if(store.documents.isEmpty()) "Откройте первый PDF-файл" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
         } else LazyVerticalGrid(columns=GridCells.Adaptive(minSize=280.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=10.dp)) {
             items(items,key={it.id}) { d ->
-                Card(onClick={onDocument(d)},modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=if(d.id==selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(12.dp)) {
+                Card(onClick={keyboard?.hide();onDocument(d)},modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=if(d.id==selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(12.dp)) {
                     Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
                         DocumentPreview(store, d)
                         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
@@ -405,12 +415,12 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                             Text("${d.total} стр. · ${android.text.format.Formatter.formatFileSize(context,store.file(d.id).length())}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             LinearProgressIndicator(progress={(d.page+1).toFloat()/d.total.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth().padding(top=8.dp).height(3.dp))
                         }
-                        IconButton(onClick={store.toggleFavorite(d.id)},modifier=Modifier.size(40.dp)) { Text(if(d.id in store.favorites) "★" else "☆",color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.titleLarge) }
+                        IconButton(onClick={sharePdf(context,store,d)},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.Share,"Поделиться PDF",Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary) }
                         Box {
                             IconButton(onClick={menu=d.id},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert,"Действия") }
                             DropdownMenu(expanded=menu==d.id,onDismissRequest={menu=null}) {
                                 DropdownMenuItem(text={Text("Переименовать")},onClick={menu=null;rename=d})
-                                DropdownMenuItem(text={Text("Поделиться PDF")},onClick={menu=null;sharePdf(context,store,d)})
+                                DropdownMenuItem(text={Text(if(d.id in store.favorites) "Убрать из избранного" else "В избранное")},onClick={menu=null;store.toggleFavorite(d.id)})
                                 DropdownMenuItem(text={Text("Удалить из библиотеки")},onClick={menu=null;delete=d})
                             }
                         }
@@ -418,6 +428,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 }
             }
         }
+        SnackbarHost(snackbar)
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button(onClick=onOpen,modifier=Modifier.weight(1f).height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть PDF") }
@@ -426,7 +437,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
         Spacer(Modifier.height(12.dp))
     }
     rename?.let { d -> RenameDocument(d,{rename=null},{name -> store.upsert(d.copy(name=name));rename=null}) }
-    delete?.let { d -> AlertDialog(onDismissRequest={delete=null},title={Text("Удалить из приложения?")},text={Text("Будут удалены локальная копия и закладки. Исходный файл останется.")},confirmButton={TextButton(onClick={store.remove(d);delete=null}){Text("Удалить")}},dismissButton={TextButton(onClick={delete=null}){Text("Отмена")}}) }
+    delete?.let { d -> AlertDialog(onDismissRequest={delete=null},title={Text("Удалить из приложения?")},text={Text("Локальная копия будет удалена. После подтверждения можно отменить действие.")},confirmButton={TextButton(onClick={delete=null;confirmDelete(d)}){Text("Удалить")}},dismissButton={TextButton(onClick={delete=null}){Text("Отмена")}}) }
 }
 
 @Composable
@@ -444,225 +455,202 @@ fun DocumentPreview(store: Store, doc: Document) {
 
 @Composable
 fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) -> Unit, onFullscreen: (Boolean)->Unit, embedded: Boolean = false, onExpand: () -> Unit = {}) {
-    val colors = MaterialTheme.colorScheme
-    var selectionMode by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(embedded) { onFullscreen(!embedded) }
-    DisposableEffect(Unit) { onDispose { onFullscreen(false) } }
-    var searching by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var searchReady by remember { mutableStateOf(false) }
-    var page by rememberSaveable { mutableIntStateOf(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1)) }
+    val colors=MaterialTheme.colorScheme
+    var toolbar by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableIntStateOf(doc.page.coerceIn(0,doc.total.coerceAtLeast(1)-1)) }
     var viewer by remember { mutableStateOf<PDFView?>(null) }
-    var rotation by rememberSaveable { mutableIntStateOf(store.readerRotation(doc.id)) }
-    var night by rememberSaveable { mutableStateOf(store.readerNight(doc.id)) }
-    var zoom by remember { mutableFloatStateOf(store.readerZoom(doc.id)) }
-    DisposableEffect(doc.id) { onDispose { viewer?.let { store.saveReader(doc.id,it.zoom,it.positionOffset) } } }
-    LaunchedEffect(viewer) {
-        while(true) {
-            delay(800)
-            viewer?.let { pdf ->
-                if(pdf.pageCount > 0) {
-                    zoom=pdf.zoom
-                    if(store.readerZoom(doc.id)!=pdf.zoom || store.readerOffset(doc.id)!=pdf.positionOffset)
-                        store.saveReader(doc.id,pdf.zoom,pdf.positionOffset)
-                }
-            }
-        }
-    }
-    var textIndex by remember { mutableStateOf<PdfTextIndex?>(null) }
-    var marks by remember { mutableStateOf(false) }
-    var actions by remember { mutableStateOf(false) }
-    var rename by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) }
+    var zoom by remember { mutableFloatStateOf(store.readerZoom(doc.id).coerceIn(1f,5f)) }
+    var interacted by remember { mutableStateOf(false) }
+    var hostView by remember { mutableStateOf<ReaderGestureHost?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var recognizing by remember { mutableStateOf(false) }
-    var markerDialog by remember { mutableStateOf(false) }
-    var markerColor by remember { mutableStateOf<Int?>(null) }
-    var highlights by remember { mutableStateOf(store.highlights(doc.id)) }
-    val latestHighlights by rememberUpdatedState(highlights)
-    val latestMarker by rememberUpdatedState(markerColor)
-    val latestPage by rememberUpdatedState(page)
-    val latestIndex by rememberUpdatedState(textIndex)
-    val markerScope=rememberCoroutineScope()
-    val activityContext = LocalContext.current
-    var jump by remember { mutableStateOf(false) }
-    var pageInput by remember { mutableStateOf("") }
-    val latestDoc by rememberUpdatedState(doc)
-    val latestStore by rememberUpdatedState(store)
-    val latestMenu by rememberUpdatedState { actions=true }
-    BackHandler(enabled=selectionMode) {
-        viewer?.clearTextSelection(); selectionMode=false; markerColor=null
-    }
-    val context = LocalContext.current.applicationContext
-    LaunchedEffect(doc.id) {
-        try {
-            textIndex = withContext(Dispatchers.IO) { PdfTextIndex(context, store.file(doc.id)) }
-            searchReady = true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            searchReady = false
-        }
-    }
-    val activeIndex = textIndex
-    DisposableEffect(activeIndex) { onDispose { if(activeIndex!=null) CoroutineScope(Dispatchers.IO).launch {runCatching {activeIndex.close()}} } }
-    LaunchedEffect(query, searching, textIndex) {
-        searchResults = emptyList()
-        val index = textIndex ?: return@LaunchedEffect
-        val needle = query.trim()
-        if (searching && needle.isNotEmpty()) {
-            delay(300)
-            searchResults = withContext(Dispatchers.IO) {
-                val native=runCatching { index.findPages(needle) }.getOrDefault(emptyList())
-                val recognized=(0 until doc.total).filter { p -> ensureActive();store.ocrText(doc.id,p)?.contains(needle,true)==true }
-                (native+recognized).distinct().sorted()
+    val latestBack by rememberUpdatedState(onBack)
+    val latestError by rememberUpdatedState(onError)
+    val latestTap by rememberUpdatedState { interacted=true;toolbar=!toolbar }
+    val latestInteraction by rememberUpdatedState { interacted=true }
+    val latestScroll by rememberUpdatedState { show: Boolean -> toolbar=show }
+    LaunchedEffect(Unit) { onFullscreen(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            viewer?.let { pdf ->
+                if(pdf.pageCount>0&&!pdf.isRecycled) {
+                    store.savePage(doc.id,pdf.currentPage)
+                    store.saveReader(doc.id,pdf.zoom,pdf.positionOffset)
+                }
             }
         }
     }
-    fun go(target: Int) { viewer?.jumpTo(target.coerceIn(0, doc.total.coerceAtLeast(1) - 1), true) }
-    fun previousSearch() { if (searchResults.isNotEmpty()) go(searchResults.lastOrNull { it < page } ?: searchResults.last()) }
-    fun nextSearch() { if (searchResults.isNotEmpty()) go(searchResults.firstOrNull { it > page } ?: searchResults.first()) }
-    val paperColor=if(night) Color.Black else Color.White
-    Box(Modifier.fillMaxSize().background(paperColor)) {
-            key(colors.primary, colors.surface, colors.background) { AndroidView(
-                modifier=Modifier.fillMaxSize().layout { measurable,constraints ->
-                    val w=constraints.maxWidth;val h=constraints.maxHeight
-                    val quarter=rotation%180!=0
-                    val result=measurable.measure(Constraints.fixed(if(quarter)h else w,if(quarter)w else h))
-                    layout(w,h){result.place((w-result.width)/2,(h-result.height)/2)}
-                }.graphicsLayer{rotationZ=rotation.toFloat()},
-                factory={ context ->
-                    ReaderGestureHost(context).also { host ->
-                        val pdf=host.pdf
-                        host.onMenu={latestMenu()}
-                        pdf.setBackgroundColor(paperColor.toArgb())
-                        viewer = pdf
-                        pdf.fromFile(store.file(doc.id))
-                            .defaultPage(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1))
-                            .nightMode(night)
-                            .onLoad { _ -> val saved=store.readerOffset(doc.id); pdf.zoomTo(store.readerZoom(doc.id).coerceIn(pdf.minZoom,pdf.maxZoom)); if(saved in 0f..1f) pdf.setPositionOffset(saved,false) }
-                            .enableSwipe(true)
-                            .swipeHorizontal(false)
-                            .enableDoubletap(true)
-                            .pageFitPolicy(FitPolicy.BOTH)
-                            .fitEachPage(true)
-                            .pageSeparatorSpacing(0)
-                            .enableTextSelection(true)
-                            .selectionPopupEnabled(true)
-                            .selectionPopupText(if(markerColor==null) "Копировать" else "Выделить")
-                            .onDrawAll { canvas,w,h,p ->
-                                latestHighlights.filter { it.page==p }.forEach { a -> canvas.drawRect(a.left*w,a.top*h,a.right*w,a.bottom*h,android.graphics.Paint().apply {color=a.color; alpha=90}) }
-                            }
-                            .selectionHandleColor(lerp(colors.primary, colors.onPrimary, .25f).toArgb())
-                            .selectionHighlightColor(colors.primary.copy(alpha=.40f).toArgb())
-                            .selectionPopupBackgroundColor(colors.surfaceContainerHigh.toArgb())
-                            .selectionPopupTextColor(colors.onSurface.toArgb())
-                            .onPageChange { nextPage, _ ->
-                                page = nextPage
-                                if (latestDoc.page != nextPage) latestStore.upsert(latestDoc.copy(page=nextPage))
-                            }
-                            .onSelectionAction { selected ->
-                                val color=latestMarker
-                                if(color==null) {
-                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Текст из PDF", selected))
-                                } else {
-                                    val p=latestPage
-                                    val index=latestIndex
-                                    markerScope.launch {
-                                        try {
-                                            val boxes=withContext(Dispatchers.IO){requireNotNull(index).highlight(p,selected,color)}
-                                            check(boxes.isNotEmpty())
-                                            highlights=highlights+boxes;store.saveHighlights(doc.id,highlights);pdf.invalidate()
-                                        } catch(e:CancellationException){throw e}
-                                        catch(e:Exception){android.widget.Toast.makeText(context,"Не удалось выделить. Выберите уникальный фрагмент текста.",android.widget.Toast.LENGTH_LONG).show()}
+    // A native tile refresh after a completed zoom prevents stale low-resolution tiles.
+    // Page persistence is debounced so a fast fling does not rewrite the library repeatedly.
+    LaunchedEffect(page,ready) {
+        if(ready) {delay(450);store.savePage(doc.id,page)}
+    }
+    LaunchedEffect(viewer,ready,store.trimWhiteMargins) {
+        val pdf=viewer?:return@LaunchedEffect
+        if(!ready||!store.trimWhiteMargins||interacted||store.readerZoom(doc.id)>1.01f)return@LaunchedEffect
+        val initialPage=page
+        val bounds=withContext(Dispatchers.IO) {
+            try { PdfPreviewSession(store.file(doc.id)).use { renderer ->
+                val bitmap=renderer.render(initialPage,512)
+                try {
+                    val pixels=IntArray(bitmap.width*bitmap.height)
+                    bitmap.getPixels(pixels,0,bitmap.width,0,0,bitmap.width,bitmap.height)
+                    whiteMarginBounds(pixels,bitmap.width,bitmap.height)
+                } finally {bitmap.recycle()}
+            } } catch(e:CancellationException){throw e}
+            catch(_:Exception){null}
+        }
+        // Never reposition the document after the user starts reading or changes pages.
+        if(bounds!=null&&!interacted&&page==initialPage&&!pdf.isRecycled) {
+            fitVisibleContent(pdf,initialPage,bounds)
+            zoom=pdf.zoom
+            hostView?.refreshZoomWhenIdle()
+        }
+    }
+    LaunchedEffect(viewer,ready) {
+        val pdf=viewer?:return@LaunchedEffect
+        if(!ready)return@LaunchedEffect
+        var lastZoom=Float.NaN
+        var lastOffset=Float.NaN
+        while(true) {
+            delay(350)
+            if(pdf.isRecycled||pdf.pageCount==0)break
+            val z=pdf.zoom
+            val raw=pdf.positionOffset
+            val pos=if(raw.isFinite())raw.coerceIn(0f,1f) else -1f
+            if(kotlin.math.abs(z-lastZoom)<.001f&&kotlin.math.abs(pos-lastOffset)<.0001f &&
+                (kotlin.math.abs(store.readerZoom(doc.id)-z)>.001f ||
+                kotlin.math.abs(store.readerOffset(doc.id)-pos)>.0001f))store.saveReader(doc.id,z,pos)
+            lastZoom=z;lastOffset=pos
+        }
+    }
+    LaunchedEffect(viewer,toolbar,ready) {
+        val pdf=viewer?:return@LaunchedEffect
+        if(toolbar&&ready) while(true) {
+            zoom=pdf.zoom
+            delay(100)
+        }
+    }
+    fun changeZoom(factor:Float) {
+        val pdf=viewer?:return
+        if(!ready)return
+        interacted=true
+        val target=(pdf.zoom*factor).coerceIn(1f,5f)
+        if(kotlin.math.abs(target-pdf.zoom)>.001f) {
+            pdf.zoomWithAnimation(target)
+            hostView?.refreshZoomWhenIdle()
+        }
+    }
+    fun resetZoom() {
+        val pdf=viewer?:return
+        if(!ready)return
+        interacted=true
+        pdf.zoomWithAnimation(1f)
+        hostView?.refreshZoomWhenIdle()
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.White)) {
+        AndroidView(
+            modifier=Modifier.fillMaxSize(),
+            factory={context ->
+                ReaderGestureHost(context).also {host ->
+                    val pdf=host.pdf
+                    viewer=pdf
+                    hostView=host
+                    host.onScrollDirection={latestScroll(it)}
+                    host.onInteraction={latestInteraction()}
+                    pdf.setBackgroundColor(android.graphics.Color.WHITE)
+                    pdf.fromFile(store.file(doc.id))
+                        .defaultPage(page)
+                        .enableSwipe(true)
+                        .swipeHorizontal(false)
+                        .enableDoubletap(true)
+                        .enableAntialiasing(true)
+                        .useBestQuality(context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice!=true)
+                        .enableAnnotationRendering(true)
+                        .pageFitPolicy(FitPolicy.BOTH)
+                        .fitEachPage(true)
+                        .pageSeparatorSpacing(0)
+                        .zoom(1f,2f,5f)
+                        .enableTextSelection(false)
+                        .onRender { _ ->
+                            // onLoad runs before PDFView jumps to its default page.
+                            // Restore only after the first native tile has been rendered.
+                            pdf.post {
+                                if(!pdf.isRecycled&&pdf.pageCount>0) {
+                                    val saved=store.readerZoom(doc.id).coerceIn(1f,5f)
+                                    val offset=store.readerOffset(doc.id)
+                                    if(saved>1.01f) {
+                                        pdf.zoomCenteredTo(saved,android.graphics.PointF(pdf.width/2f,pdf.height/2f))
+                                        pdf.jumpTo(page,false)
                                     }
+                                    if(offset.isFinite()&&offset in 0f..1f)pdf.setPositionOffset(offset,false)
+                                    pdf.loadPages()
+                                    zoom=pdf.zoom
+                                    ready=true
                                 }
                             }
-                            .onTap { false }
-                            .onError { onError("Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем.") }
-                            .load()
-                    }
-                },update={host ->
-                    host.selectionMode=selectionMode
-                    host.onMenu={latestMenu()}
-                    host.updateSelectionLabel(if(markerColor==null) "Копировать" else "Выделить")
+                        }
+                        .onPageChange { next, _ -> page=next }
+                        .onTap { latestTap(); true }
+                        .onError { latestError("Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем.") }
+                        .load()
                 }
-            ) }
-        if(selectionMode) {
-            Surface(
-                modifier=Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp),
-                color=colors.surfaceContainerHigh,
-                shape=RoundedCornerShape(24.dp)
-            ) {
-                TextButton(onClick={viewer?.clearTextSelection();selectionMode=false;markerColor=null}) {
-                    Text("Готово")
+            },
+            update={host -> host.onScrollDirection={latestScroll(it)};host.onInteraction={latestInteraction()}}
+        )
+
+        AnimatedVisibility(
+            visible=toolbar,
+            modifier=Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+            enter=slideInVertically { -it }+fadeIn(),
+            exit=slideOutVertically { -it }+fadeOut()
+        ) {
+            Surface(color=colors.surface,shadowElevation=2.dp) {
+                Row(Modifier.fillMaxWidth().height(48.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    IconButton(onClick={latestBack()}) {
+                        Icon(Icons.Default.ArrowBack,"Назад",Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick={changeZoom(1f/1.25f)},enabled=ready) {
+                        Icon(painterResource(R.drawable.ic_reader_minus),"Уменьшить масштаб",Modifier.size(20.dp))
+                    }
+                    TextButton(onClick=::resetZoom,enabled=ready,
+                        modifier=Modifier.widthIn(min=48.dp,max=58.dp),contentPadding=PaddingValues(0.dp)) {
+                        Text("${(zoom*100).roundToInt()}%",style=MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(onClick={changeZoom(1.25f)},enabled=ready) {
+                        Icon(Icons.Default.Add,"Увеличить масштаб",Modifier.size(20.dp))
+                    }
+                    IconButton(onClick={exporting=true},enabled=ready) {
+                        Icon(painterResource(R.drawable.ic_reader_image),"Сохранить как изображение",Modifier.size(20.dp))
+                    }
+                    IconButton(onClick={recognizing=true},enabled=ready) {
+                        Icon(painterResource(R.drawable.ic_reader_ocr),"Распознать текст",Modifier.size(20.dp))
+                    }
+                    if(embedded) IconButton(onClick=onExpand) {
+                        Icon(painterResource(R.drawable.ic_reader_expand),"Раскрыть документ",Modifier.size(20.dp))
+                    }
                 }
             }
         }
     }
-    if(actions) AlertDialog(
-        onDismissRequest={actions=false},
-        title={Column {
-            Text("Действия с PDF")
-            Text(doc.name,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
-        }},
-        text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState())) {
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
-                TextButton(onClick={viewer?.let{it.zoomTo((it.zoom-.25f).coerceAtLeast(it.minZoom));zoom=it.zoom}}){Text("−")}
-                Text("${(zoom*100).roundToInt()}%")
-                TextButton(onClick={viewer?.let{it.zoomTo((it.zoom+.25f).coerceAtMost(it.maxZoom));zoom=it.zoom}}){Text("+")}
-            }
-            Row(Modifier.fillMaxWidth()) {
-                TextButton(onClick={actions=false;viewer?.let{it.zoomTo(it.minZoom);it.jumpTo(page,false);zoom=it.zoom}},modifier=Modifier.weight(1f)){Text("Целиком")}
-                TextButton(onClick={actions=false;viewer?.let{it.fitToWidth(page);zoom=it.zoom}},modifier=Modifier.weight(1f)){Text("По ширине")}
-            }
-            HorizontalDivider()
-            TextButton(onClick={actions=false;pageInput=(page+1).toString();jump=true}) {Text("Страница ${page+1} из ${doc.total}")}
-            TextButton(onClick={actions=false;searching=true}) {Text("Поиск по документу")}
-            TextButton(onClick={actions=false;markerColor=null;selectionMode=true;android.widget.Toast.makeText(activityContext,"Удерживайте текст для выделения",android.widget.Toast.LENGTH_SHORT).show()}) {Text("Выделить и копировать текст")}
-            TextButton(onClick={actions=false;markerDialog=true}) {Text("Выделить маркером")}
-            TextButton(onClick={store.upsert(doc.copy(marks=if(page in doc.marks)doc.marks-page else doc.marks+page));actions=false}) {Text(if(page in doc.marks) "Удалить закладку" else "Добавить закладку")}
-            TextButton(onClick={actions=false;marks=true}) {Text("Закладки")}
-            TextButton(onClick={actions=false;recognizing=true}) {Text("Распознать текст")}
-            TextButton(onClick={actions=false;exporting=true}) {Text("Сохранить как изображение")}
-            TextButton(onClick={actions=false;rotation=(rotation+90)%360;store.saveRotation(doc.id,rotation)}) {Text("Повернуть страницу")}
-            TextButton(onClick={actions=false;night=!night;store.saveNight(doc.id,night);viewer?.apply{setNightMode(night);setBackgroundColor(if(night) android.graphics.Color.BLACK else android.graphics.Color.WHITE)}}) {Text(if(night) "Дневной режим" else "Ночной режим")}
-            TextButton(onClick={actions=false;rename=true}) {Text("Переименовать")}
-            TextButton(onClick={actions=false;sharePdf(activityContext,store,doc)}) {Text("Поделиться PDF")}
-            if(embedded) TextButton(onClick={actions=false;onExpand()}) {Text("Полноэкранный режим")}
-            TextButton(onClick={actions=false;onBack()}) {Text("Назад к документам")}
-        }},
-        confirmButton={TextButton(onClick={actions=false}){Text("Закрыть")}}
-    )
-    if(searching) AlertDialog(
-        onDismissRequest={searching=false},
-        title={Text("Поиск по документу")},
-        text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("Введите текст")},singleLine=true)
-            Text(when {
-                query.isBlank()->"Введите текст"
-                !searchReady->"Подготовка поиска…"
-                searchResults.isEmpty()->"Совпадений пока нет"
-                else->"Страниц с совпадениями: ${searchResults.size}"
-            },style=MaterialTheme.typography.bodySmall)
-            LazyColumn(Modifier.heightIn(max=260.dp)) {
-                items(searchResults){p -> TextButton(onClick={go(p);searching=false}){Text("Страница ${p+1}")}}
-            }
-        }},
-        confirmButton={TextButton(onClick={searching=false}){Text("Закрыть")}}
-    )
-    if(markerDialog) AlertDialog(onDismissRequest={markerDialog=false},title={Text("Цвет маркера")},text={Column {
-        listOf("Жёлтый" to 0xFFFFFF00.toInt(),"Зелёный" to 0xFF50D890.toInt(),"Розовый" to 0xFFF080B0.toInt(),"Голубой" to 0xFF66C8FF.toInt()).forEach { (label,color) -> TextButton(onClick={markerColor=color;selectionMode=true;markerDialog=false;android.widget.Toast.makeText(activityContext,"Удерживайте текст и нажмите «Выделить»",android.widget.Toast.LENGTH_LONG).show()}){Text(label,color=Color(color))} }
-        TextButton(onClick={markerColor=null;selectionMode=true;markerDialog=false}){Text("Режим копирования")}
-        TextButton(onClick={highlights=highlights.filterNot { it.page==page };store.saveHighlights(doc.id,highlights);viewer?.invalidate();markerDialog=false}){Text("Очистить выделения страницы")}
-    }},confirmButton={TextButton(onClick={markerDialog=false}){Text("Закрыть")}})
-    if(rename) RenameDocument(doc,{rename=false},{name -> store.upsert(doc.copy(name=name));rename=false})
     if(exporting) ExportImages(store,doc,page,{exporting=false})
     if(recognizing) RecognizePage(store,doc,page,{recognizing=false})
-    if(marks) AlertDialog(onDismissRequest={marks=false},title={Text("Закладки")},text={
-        if(doc.marks.isEmpty()) Text("Удерживайте страницу и выберите «Добавить закладку».")
-        else LazyColumn(Modifier.heightIn(max=360.dp)) {items(doc.marks.sorted()){p->TextButton(onClick={go(p);marks=false}){Text("Страница ${p+1}")}}}
-    },confirmButton={TextButton(onClick={marks=false}){Text("Закрыть")}})
-    if(jump) AlertDialog(onDismissRequest={jump=false},title={Text("Перейти на страницу")},text={OutlinedTextField(pageInput,{pageInput=it.filter(Char::isDigit)},singleLine=true,label={Text("1–${doc.total}")})},confirmButton={TextButton(enabled=(pageInput.toIntOrNull() ?: 0) in 1..doc.total,onClick={go(pageInput.toInt()-1);jump=false}){Text("Перейти")}},dismissButton={TextButton(onClick={jump=false}){Text("Отмена")}})
+}
+
+private fun fitVisibleContent(pdf:PDFView,page:Int,bounds:ContentBounds) {
+    val size=pdf.getPageSize(page)
+    if(size.width<=0f||size.height<=0f||pdf.width<=0||pdf.height<=0)return
+    val scale=contentFitZoom(pdf.width.toFloat(),pdf.height.toFloat(),size.width,size.height,bounds)
+    if(scale<=1.04f)return
+    val maxWidth=(0 until pdf.pageCount).maxOfOrNull{pdf.getPageSize(it).width}?:size.width
+    pdf.zoomTo(scale)
+    pdf.jumpTo(page,false)
+    val x=pdf.width/2f-((maxWidth-size.width)/2f+size.width*bounds.centerX)*scale
+    val y=pdf.currentYOffset+(pdf.height-size.height*bounds.height*scale)/2f-size.height*bounds.top*scale
+    pdf.moveTo(x,y)
+    pdf.loadPages()
 }

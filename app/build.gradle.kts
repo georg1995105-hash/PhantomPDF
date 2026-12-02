@@ -15,8 +15,8 @@ android {
         applicationId = "pro.veor.phantompdf"
         minSdk = 23
         targetSdk = 36
-        versionCode = 8
-        versionName = "2.0.1"
+        versionCode = 9
+        versionName = "2.0.2"
     }
     buildTypes {
         release {

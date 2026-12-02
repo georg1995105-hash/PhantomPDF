@@ -16,8 +16,14 @@ import com.googlecode.tesseract.android.TessBaseAPI
 import kotlinx.coroutines.*
 import java.io.File
 
-private object LocalOcr {
-    @Synchronized fun recognize(context: Context, file: File, page: Int): String {
+internal object LocalOcr {
+    fun recognize(context: Context, file: File, page: Int): String {
+        PdfPreviewSession(file).use {renderer ->
+            val bitmap=renderer.render(page,2000)
+            try {return recognizeBitmap(context,bitmap)} finally {bitmap.recycle()}
+        }
+    }
+    @Synchronized fun recognizeBitmap(context: Context, bitmap: android.graphics.Bitmap): String {
         val root=File(context.filesDir,"ocr-v1")
         val data=File(root,"tessdata").apply { mkdirs() }
         for(language in listOf("eng","rus")) {
@@ -33,11 +39,8 @@ private object LocalOcr {
         val tess=TessBaseAPI()
         try {
             check(tess.init(root.absolutePath,"rus+eng")) { "OCR initialization failed" }
-            PdfPreviewSession(file).use { renderer ->
-                val bitmap=renderer.render(page,2000)
-                try { tess.setImage(bitmap);return tess.getUTF8Text().orEmpty() }
-                finally { bitmap.recycle() }
-            }
+            tess.setImage(bitmap)
+            return tess.getUTF8Text().orEmpty()
         } finally { tess.recycle() }
     }
 }
@@ -79,7 +82,7 @@ fun RecognizePage(store:Store,doc:Document,page:Int,dismiss:()->Unit) {
                 Text("Распознавание на устройстве: $progress / ${if(all)doc.total else 1}")
             } else if(failed) Text("Не удалось распознать текст на этом устройстве.")
             else {
-                if(all)Text("Обработано страниц: $progress. Текст доступен через поиск в PDF.",style=MaterialTheme.typography.bodySmall)
+                if(all)Text("Обработано страниц: $progress. Ниже текст текущей страницы.",style=MaterialTheme.typography.bodySmall)
                 if(result.isNullOrBlank())Text("На текущей странице текст не найден")
                 else SelectionContainer { Text(result.orEmpty(),Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())) }
             }
