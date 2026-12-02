@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "2.0.0",
-  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-2.0.0.apk",
-  "sha256": "5fcb66ff2aaf1a33bb9cd7b92f8cc7c0cd2c5314a2fc8ff8b2ddff738513faf1",
+  "versionCode": 8,
+  "versionName": "2.0.1",
+  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-2.0.1.apk",
+  "sha256": "ad4eb892887eecbb9fbf5e1f466a56cba22a787dae5217d818881ce8c6fa4a1e",
   "size": 58746283,
-  "notes": "Обновлённая библиотека и семь тем, умный локальный сканер, OCR русского и английского, маркеры, ночной режим и экспорт страниц."
+  "notes": "Камера открывается сразу. Полноэкранное чтение без лишних панелей, меню по долгому нажатию, сохранение выделения текста, плавнее прокрутка и анализ камеры."
 }
