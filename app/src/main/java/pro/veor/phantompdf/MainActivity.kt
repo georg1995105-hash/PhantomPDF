@@ -89,6 +89,13 @@ class Store(private val context: Context) {
         items.forEach { a.put(JSONObject().put("page",it.page).put("color",it.color).put("l",it.left.toDouble()).put("t",it.top.toDouble()).put("r",it.right.toDouble()).put("b",it.bottom.toDouble())) }
         prefs.edit().putString("highlights:$id",a.toString()).apply()
     }
+    private fun ocrDir(id:String)=File(context.filesDir,"ocr-text/$id")
+    fun ocrText(id:String,page:Int):String? = runCatching {File(ocrDir(id),"$page.txt").takeIf {it.isFile}?.readText()}.getOrNull()
+    fun saveOcrText(id:String,page:Int,text:String) {
+        val target=File(ocrDir(id).apply{mkdirs()},"$page.txt")
+        val tmp=File.createTempFile("ocr-",".tmp",target.parentFile)
+        try {tmp.writeText(text);check(tmp.renameTo(target))}finally{tmp.delete()}
+    }
     fun readerZoom(id: String) = prefs.getFloat("zoom:$id",1f)
     fun readerOffset(id: String) = prefs.getFloat("offset:$id",-1f)
     fun readerRotation(id:String)=prefs.getInt("rotation:$id",0)
@@ -113,7 +120,7 @@ class Store(private val context: Context) {
         prefs.edit().putString("docs",a.toString()).apply()
     }
     fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
-    fun remove(d: Document) { prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
+    fun remove(d: Document) { ocrDir(d.id).deleteRecursively(); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
     suspend fun import(uri: Uri): Document = withContext(Dispatchers.IO) {
         val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: "Документ.pdf"
         val tmp = File.createTempFile("import-", ".tmp", dir)
@@ -502,7 +509,11 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
         val needle = query.trim()
         if (searching && needle.isNotEmpty()) {
             delay(300)
-            searchResults = withContext(Dispatchers.IO) { runCatching { index.findPages(needle) }.getOrDefault(emptyList()) }
+            searchResults = withContext(Dispatchers.IO) {
+                val native=runCatching { index.findPages(needle) }.getOrDefault(emptyList())
+                val recognized=(0 until doc.total).filter { p -> ensureActive();store.ocrText(doc.id,p)?.contains(needle,true)==true }
+                (native+recognized).distinct().sorted()
+            }
         }
     }
     fun go(target: Int) { viewer?.jumpTo(target.coerceIn(0, doc.total.coerceAtLeast(1) - 1), true) }
@@ -551,6 +562,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                             .swipeHorizontal(false)
                             .enableDoubletap(true)
                             .pageFitPolicy(FitPolicy.WIDTH)
+                            .fitEachPage(true)
                             .pageSeparatorSpacing(6)
                             .enableTextSelection(true)
                             .selectionPopupEnabled(true)

@@ -50,7 +50,7 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleRelease
+          ./gradlew --console=plain --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleRelease
       - name: Sign and verify APK
         env:
           SIGNING_BUNDLE: ${{ secrets.PHANTOM_PDF_SIGNING_BUNDLE }}
@@ -86,12 +86,18 @@ jobs:
           "$SDKBT/apksigner" verify --verbose --print-certs "$APK"
           "$SDKBT/apksigner" verify --print-certs "$APK" | grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
           "$SDKBT/aapt" dump badging "$APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
+          test "$(stat -c %s "$APK")" -le 67108864
           echo "APK=$APK" >> "$GITHUB_ENV"
       - name: Publish checked APK and OTA metadata to main
         run: |
           set -euo pipefail
           RELEASE_DIR="$RUNNER_TEMP/release-main"
           git clone --depth 1 --branch main "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RELEASE_DIR"
+          python3 - "$RELEASE_DIR/ota.json" <<'PYCODE'
+          import json,os,sys
+          with open(sys.argv[1]) as f: previous=json.load(f)
+          assert int(os.environ["VERSION_CODE"])>int(previous["versionCode"]), "Refusing non-increasing OTA version"
+          PYCODE
           mkdir -p "$RELEASE_DIR/releases"
           cp "$APK" "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk"
           export RELEASE_DIR
@@ -125,12 +131,36 @@ jobs:
           else
             gh release create "$TAG" "$APK" --target main --title "Phantom PDF $VERSION" --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
           fi
-      - name: Verify public OTA metadata
+      - name: Verify public APK and OTA metadata
         run: |
           set -euo pipefail
+          export PUBLIC_APK="$RUNNER_TEMP/public-verified.apk"
           for attempt in $(seq 1 12); do
-            if curl -fsSL --max-time 20 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID-$attempt" | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["versionCode"]==int(os.environ["VERSION_CODE"])'; then exit 0; fi
+            if curl -fsSL --max-time 20 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID-$attempt" > "$RUNNER_TEMP/public-ota.json" &&
+              python3 - "$RUNNER_TEMP/public-ota.json" <<'PYCODE'
+          import json,os,sys
+          with open(sys.argv[1]) as f: m=json.load(f)
+          assert m["versionCode"]==int(os.environ["VERSION_CODE"])
+          assert m["versionName"]==os.environ["VERSION"]
+          assert m["apkUrl"]=="https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-"+os.environ["VERSION"]+".apk"
+          PYCODE
+            then
+              URL=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["apkUrl"])' "$RUNNER_TEMP/public-ota.json")
+              if curl -fsSL --max-time 90 --retry 1 "$URL?run=$GITHUB_RUN_ID-$attempt" -o "$PUBLIC_APK" &&
+                 python3 - "$RUNNER_TEMP/public-ota.json" "$PUBLIC_APK" <<'PYCODE'
+          import hashlib,json,sys
+          from pathlib import Path
+          m=json.load(open(sys.argv[1])); apk=Path(sys.argv[2])
+          assert apk.stat().st_size==m["size"]
+          assert hashlib.sha256(apk.read_bytes()).hexdigest()==m["sha256"]
+          PYCODE
+              then
+                "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$PUBLIC_APK" | grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
+                "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$PUBLIC_APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
+                exit 0
+              fi
+            fi
             sleep 5
           done
-          echo "Public OTA metadata did not converge" >&2
+          echo "Public APK or OTA metadata verification failed" >&2
           exit 1

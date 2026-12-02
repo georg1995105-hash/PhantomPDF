@@ -17,13 +17,13 @@ import kotlinx.coroutines.*
 import java.io.File
 
 fun sharePdf(context: Context, store: Store, doc: Document) {
-    val uri = FileProvider.getUriForFile(context, context.packageName + ".updates", store.file(doc.id))
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".updates", store.file(doc.id),doc.name.replace('/','_').replace('\\','_'))
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "application/pdf"
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(intent, "Поделиться PDF"))
+    try {context.startActivity(Intent.createChooser(intent, "Поделиться PDF"))} catch(e:Exception){Toast.makeText(context,"Не удалось отправить PDF",Toast.LENGTH_SHORT).show()}
 }
 
 @Composable

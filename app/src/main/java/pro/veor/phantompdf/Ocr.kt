@@ -47,21 +47,47 @@ fun RecognizePage(store:Store,doc:Document,page:Int,dismiss:()->Unit) {
     val context=LocalContext.current
     var result by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(doc.id,page) {
+    var all by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    var running by remember {mutableStateOf(false)}
+    LaunchedEffect(doc.id,page,started) {
+        if(!started)return@LaunchedEffect
+        failed=false;running=true;progress=0
         try {
-            result=withContext(Dispatchers.IO) { LocalOcr.recognize(context.applicationContext,store.file(doc.id),page) }
+            val targets=if(all)(0 until doc.total).toList() else listOf(page)
+            for(p in targets) {
+                ensureActive()
+                val recognized=withContext(Dispatchers.IO) {
+                    store.ocrText(doc.id,p) ?: LocalOcr.recognize(context.applicationContext,store.file(doc.id),p).also{store.saveOcrText(doc.id,p,it)}
+                }
+                if(p==page)result=recognized
+                progress++
+            }
         } catch(e:CancellationException) { throw e }
         catch(e:Exception) { failed=true }
         catch(e:LinkageError) { failed=true }
+        finally {running=false}
     }
-    AlertDialog(onDismissRequest=dismiss,title={Text("Распознанный текст · стр. ${page+1}")},text={
-        when {
-            failed -> Text("Не удалось распознать текст на этом устройстве.")
-            result==null -> Column {LinearProgressIndicator(Modifier.fillMaxWidth());Text("Распознавание на устройстве…",Modifier.padding(top=12.dp))}
-            result!!.isBlank() -> Text("Текст не найден")
-            else -> SelectionContainer { Text(result.orEmpty(),Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState())) }
+    AlertDialog(onDismissRequest=dismiss,title={Text("Распознавание текста")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(!started) {
+                Text("Русский и английский · без подключения к интернету")
+                Row {FilterChip(!all,{all=false},{Text("Стр. ${page+1}")});Spacer(Modifier.width(8.dp));FilterChip(all,{all=true},{Text("Весь PDF")})}
+            } else if(running) {
+                LinearProgressIndicator(progress={progress.toFloat()/(if(all)doc.total else 1).coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
+                Text("Распознавание на устройстве: $progress / ${if(all)doc.total else 1}")
+            } else if(failed) Text("Не удалось распознать текст на этом устройстве.")
+            else {
+                if(all)Text("Обработано страниц: $progress. Текст доступен через поиск в PDF.",style=MaterialTheme.typography.bodySmall)
+                if(result.isNullOrBlank())Text("На текущей странице текст не найден")
+                else SelectionContainer { Text(result.orEmpty(),Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())) }
+            }
         }
-    },confirmButton={TextButton(enabled=!result.isNullOrBlank(),onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Текст документа",result.orEmpty()))
-    }){Text("Копировать")}},dismissButton={TextButton(onClick=dismiss){Text("Закрыть")}})
+    },confirmButton={
+        if(!started)TextButton(onClick={started=true}){Text("Распознать")}
+        else TextButton(enabled=!running&&!result.isNullOrBlank(),onClick={
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Текст документа",result.orEmpty()))
+        }){Text("Копировать")}
+    },dismissButton={TextButton(onClick=dismiss){Text(if(running)"Отменить" else "Закрыть")}})
 }
