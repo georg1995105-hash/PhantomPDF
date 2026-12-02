@@ -40,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -177,17 +179,40 @@ class MainActivity : ComponentActivity() {
         setContent {
             val dark = when(store.theme) { "dark", "navy", "forest", "graphite" -> true; "light", "sepia" -> false; else -> isSystemInDarkTheme() }
             SideEffect {
+                if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
                 WindowCompat.getInsetsController(window,window.decorView).apply {
                     isAppearanceLightStatusBars=!dark
                     isAppearanceLightNavigationBars=!dark
                 }
             }
-            val scheme = when (store.theme) {
+            val base = when (store.theme) {
                 "forest" -> darkColorScheme(primary=Color(0xFFB2DFBF), onPrimary=Color(0xFF123824), primaryContainer=Color(0xFF203C2D), onPrimaryContainer=Color(0xFFE0F4E4), background=Color(0xFF101D17), surface=Color(0xFF1A2B21))
                 "graphite" -> darkColorScheme(primary=Color(0xFFB7C9E4), onPrimary=Color(0xFF26374D), primaryContainer=Color(0xFF343E49), onPrimaryContainer=Color(0xFFE1EAF5), background=Color(0xFF191B1E), surface=Color(0xFF282C31))
                 "sepia" -> lightColorScheme(primary=Color(0xFF77543A), onPrimary=Color.White, primaryContainer=Color(0xFFEDDDCB), onPrimaryContainer=Color(0xFF2D1A0F), background=Color(0xFFF9F1E8), surface=Color(0xFFFFF8F1))
                 else -> if(dark) darkColorScheme(primary=Color(0xFFAFC8FF), onPrimary=Color(0xFF102E55), primaryContainer=Color(0xFF263950), onPrimaryContainer=Color(0xFFDCE9FF), background=Color(0xFF111722), surface=Color(0xFF192232)) else lightColorScheme(primary=Color(0xFF365F9D), onPrimary=Color.White, primaryContainer=Color(0xFFDAE4F6), onPrimaryContainer=Color(0xFF142E4E), background=Color(0xFFF2F5FA), surface=Color.White)
             }
+            val ink = if(dark) Color(0xFFF5F5F5) else Color(0xFF131313)
+            val text = lerp(ink, base.primary, .12f)
+            val muted = lerp(text, base.background, .25f)
+            val scheme = base.copy(
+                onBackground=text, onSurface=text, onSurfaceVariant=muted,
+                secondary=base.primary, onSecondary=base.onPrimary,
+                secondaryContainer=base.primaryContainer, onSecondaryContainer=base.onPrimaryContainer,
+                tertiary=base.primary, onTertiary=base.onPrimary,
+                tertiaryContainer=base.primaryContainer, onTertiaryContainer=base.onPrimaryContainer,
+                surfaceVariant=lerp(base.surface,base.primary,.12f),
+                surfaceTint=base.primary, outline=lerp(muted,base.background,.30f),
+                outlineVariant=lerp(muted,base.background,.65f),
+                surfaceDim=lerp(base.background,base.surface,.25f), surfaceBright=lerp(base.surface,base.primary,.08f),
+                surfaceContainerLowest=base.background, surfaceContainerLow=lerp(base.background,base.surface,.65f),
+                surfaceContainer=base.surface, surfaceContainerHigh=lerp(base.surface,base.primary,.07f),
+                surfaceContainerHighest=lerp(base.surface,base.primary,.13f),
+                inverseSurface=text, inverseOnSurface=base.background, inversePrimary=base.onPrimary,
+                error=if(dark) Color(0xFFFFB4AB) else Color(0xFFBA1A1A),
+                onError=if(dark) Color(0xFF690005) else Color.White,
+                errorContainer=if(dark) Color(0xFF482524) else Color(0xFFFFDAD6),
+                onErrorContainer=if(dark) Color(0xFFFFDAD6) else Color(0xFF410002)
+            )
             MaterialTheme(colorScheme = scheme) {
                 Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) {
                     PhantomApp(store,incoming,{ incoming=emptyList() },::setReaderFullscreen)
@@ -288,7 +313,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
     var menu by remember { mutableStateOf<String?>(null) }
     Column(Modifier.widthIn(max=720.dp).fillMaxWidth().fillMaxHeight().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            Image(androidx.compose.ui.res.painterResource(R.drawable.ic_pdf),"Phantom PDF",Modifier.size(32.dp))
+            Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_pdf_outline),null,Modifier.size(30.dp),tint=MaterialTheme.colorScheme.primary)
             Text("Phantom PDF",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
             IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
         }
@@ -322,7 +347,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 }
             }
         }
-        Text("Хранятся на устройстве",Modifier.padding(vertical=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
         Button(onClick=onOpen,modifier=Modifier.fillMaxWidth().height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть PDF") }
         Spacer(Modifier.height(12.dp))
     }
@@ -351,6 +376,7 @@ fun DocumentPreview(store: Store, doc: Document) {
 
 @Composable
 fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) -> Unit, onFullscreen: (Boolean)->Unit, embedded: Boolean = false, onExpand: () -> Unit = {}) {
+    val colors = MaterialTheme.colorScheme
     var controlsVisible by rememberSaveable { mutableStateOf(embedded) }
     var showHint by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(2600); showHint=false }
@@ -383,7 +409,8 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
             searchReady = false
         }
     }
-    DisposableEffect(textIndex) { onDispose { textIndex?.close() } }
+    val activeIndex = textIndex
+    DisposableEffect(activeIndex) { onDispose { activeIndex?.close() } }
     LaunchedEffect(query, searching, textIndex) {
         searchResults = emptyList()
         val index = textIndex ?: return@LaunchedEffect
@@ -420,10 +447,11 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-            AndroidView(
+            key(colors.primary, colors.surface, colors.background) { AndroidView(
                 modifier=Modifier.fillMaxSize(),
                 factory={ context ->
                     PDFView(context, null).also { pdf ->
+                        pdf.setBackgroundColor(colors.background.toArgb())
                         viewer = pdf
                         pdf.fromFile(store.file(doc.id))
                             .defaultPage(doc.page.coerceIn(0, doc.total.coerceAtLeast(1) - 1))
@@ -435,8 +463,10 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                             .enableTextSelection(true)
                             .selectionPopupEnabled(true)
                             .selectionPopupText("Копировать")
-                            .selectionHandleColor(android.graphics.Color.rgb(175, 200, 255))
-                            .selectionHighlightColor(android.graphics.Color.argb(102, 117, 175, 255))
+                            .selectionHandleColor(lerp(colors.primary, colors.onPrimary, .25f).toArgb())
+                            .selectionHighlightColor(colors.primary.copy(alpha=.40f).toArgb())
+                            .selectionPopupBackgroundColor(colors.surfaceContainerHigh.toArgb())
+                            .selectionPopupTextColor(colors.onSurface.toArgb())
                             .onPageChange { nextPage, _ ->
                                 page = nextPage
                                 if (latestDoc.page != nextPage) latestStore.upsert(latestDoc.copy(page=nextPage))
@@ -450,7 +480,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                             .load()
                     }
                 }
-            )
+            ) }
             if(showHint && !controlsVisible) Surface(
                 modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=24.dp),
                 shape=RoundedCornerShape(18.dp), color=MaterialTheme.colorScheme.inverseSurface.copy(alpha=.88f)
