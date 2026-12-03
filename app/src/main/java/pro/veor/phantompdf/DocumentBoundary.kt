@@ -181,28 +181,29 @@ internal object DocumentBoundary {
                 val len=distance(a,b)
                 val nx=-(b.y-a.y)/len;val ny=(b.x-a.x)/len
                 var support=0f;var n=0;var strong=0
+                var positive=0; var negative=0
                 val segmentSupport=IntArray(3)
                 for(step in 1..19){
                     val f=step/20f
                     val x=a.x+(b.x-a.x)*f;val y=a.y+(b.y-a.y)*f
-                    var bestGradient=0f
+                    var bestGradient=0f;var signedGradient=0f
                     var found=false
                     // Search only a narrow band around the fitted line. Interior text
                     // away from the border cannot satisfy continuity on all sides.
                     for(offset in -3..3){
                         val ix=(x+nx*offset).roundToInt();val iy=(y+ny*offset).roundToInt()
                         if(ix !in 2 until w-2||iy !in 2 until h-2)continue
-                        val index=iy*w+ix;val dot=abs(gx[index]*nx+gy[index]*ny)
+                        val index=iy*w+ix;val signed=gx[index]*nx+gy[index]*ny;val dot=abs(signed)
                         val transverse=abs(gx[index]*ny-gy[index]*nx)
-                        if(dot>=transverse*.85f){bestGradient=max(bestGradient,dot);found=true}
+                        if(dot>=transverse*.85f){if(dot>bestGradient){bestGradient=dot;signedGradient=signed};found=true}
                     }
                     if(found){
                         n++
                         support+=((bestGradient-1.75f)/6f).coerceIn(0f,1f)
-                        if(bestGradient>=4.25f){strong++;segmentSupport[min(2,(step-1)/7)]++}
+                        if(bestGradient>=4.25f){strong++;segmentSupport[min(2,(step-1)/7)]++;if(signedGradient>0)positive++ else negative++}
                     }
                 }
-                if(n<13 || strong<12 || segmentSupport.any{it<3})return 0f
+                if(n<13 || strong<12 || segmentSupport.any{it<3} || max(positive,negative)<strong*.76f)return 0f
                 val side=support/19f
                 if(side<.32f)return 0f
                 weakest=min(weakest,side);totalScore+=side

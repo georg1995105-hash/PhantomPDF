@@ -80,6 +80,21 @@ class DocumentBoundaryTest {
         assertDetected(180,240,listOf(59 to 20,136 to 45,169 to 211,14 to 220),24,18)
     }
 
+    @Test fun rejectsRepeatingCheckerboardTexture(){
+        val w=240;val h=180
+        val image=IntArray(w*h){i-> if((i%w/15+i/w/15)%2==0)210 else 60}
+        assertNull(DocumentBoundary.detect(image,w,h))
+    }
+
+    @Test fun rejectsUncorrelatedTexture(){
+        val w=240;val h=180
+        for(seed in listOf(232L,17L,193L,103L)){
+            val noise=java.util.Random(seed)
+            val image=IntArray(w*h){(130+noise.nextGaussian()*35).toInt().coerceIn(0,255)}
+            assertNull("False document on random texture seed $seed",DocumentBoundary.detect(image,w,h))
+        }
+    }
+
     @Test fun rejectsUniformFrame(){
         assertNull(DocumentBoundary.detect(IntArray(width*height){110},width,height))
     }
