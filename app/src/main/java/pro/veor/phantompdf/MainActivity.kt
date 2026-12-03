@@ -197,9 +197,10 @@ class PdfPreviewSession(file: File) : AutoCloseable {
 
 class MainActivity : ComponentActivity() {
     private var incoming by mutableStateOf<List<Uri>>(emptyList())
+    private var incomingNotes by mutableStateOf<List<IncomingNote>>(emptyList())
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        incoming = pdfUris(intent)
+        if(savedInstanceState == null) receive(intent)
         enableEdgeToEdge()
         val store = Store(this)
         setContent {
@@ -242,12 +243,19 @@ class MainActivity : ComponentActivity() {
             )
             MaterialTheme(colorScheme = scheme) {
                 Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) {
-                    PhantomApp(store,incoming,{ incoming=emptyList() },::setReaderFullscreen)
+                    PhantomApp(store,incoming,{ incoming=emptyList() },::setReaderFullscreen, incomingNotes.firstOrNull(), { item -> incomingNotes=incomingNotes.dropWhile { it === item } })
                 }
             }
         }
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); incoming=pdfUris(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }
+    private fun receive(intent: Intent) {
+        val share = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE
+        if (share && intent.component?.className == "$packageName.ShareToNotes") {
+            incomingNotes = incomingNotes + IncomingNote(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty(),
+                pdfUris(intent).filter { it.scheme == "content" }, intent.type)
+        } else incoming = pdfUris(intent)
+    }
     private fun setReaderFullscreen(fullscreen: Boolean) {
         WindowCompat.getInsetsController(window,window.decorView).apply {
             systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -275,7 +283,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullscreen: (Boolean)->Unit) {
+fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullscreen: (Boolean)->Unit, incomingNote: IncomingNote? = null, noteConsumed: (IncomingNote) -> Unit = {}) {
     var current by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notesOpen by rememberSaveable { mutableStateOf(false) }
@@ -284,6 +292,31 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     UpdateControls(showTrigger = false)
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    var sharedNoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(incomingNote) {
+        val item = incomingNote ?: return@LaunchedEffect
+        if(item.uris.isNotEmpty()) android.widget.Toast.makeText(context, "Сохраняем вложения…", android.widget.Toast.LENGTH_SHORT).show()
+        val copied = mutableListOf<NoteAttachment>()
+        var saved = false
+        var failures = 0
+        try {
+            for (uri in item.uris) {
+                try { copied += notes.attachments.copy(uri, item.mime) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failures++ }
+            }
+            if (item.text.isNotBlank() || copied.isNotEmpty()) {
+                val note = Note(text = item.text, attachments = copied.toList())
+                notes.save(note)
+                saved = true
+                sharedNoteId = note.id
+                notesOpen = true
+            }
+            if (failures > 0 || !saved) android.widget.Toast.makeText(context, "Не удалось импортировать файлов: $failures", android.widget.Toast.LENGTH_LONG).show()
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { android.widget.Toast.makeText(context, "Не удалось сохранить заметку", android.widget.Toast.LENGTH_LONG).show() }
+        finally { if (!saved) copied.forEach(notes.attachments::remove); noteConsumed(item) }
+    }
     fun open(uris: List<Uri>) {
         if(busy || uris.isEmpty()) return
         busy = true
@@ -311,7 +344,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     var expanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(current) { expanded=false }
     BackHandler(doc != null && !notesOpen) { if(expanded) expanded=false else current=null }
-    if(notesOpen) { NotesScreen(notes, onBack={notesOpen=false}); return }
+    if(notesOpen) { NotesScreen(notes, onBack={notesOpen=false}, openId=sharedNoteId, onOpened={sharedNoteId=null}); return }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
         val launchPicker = { picker.launch(arrayOf("application/pdf")); Unit }

@@ -110,7 +110,7 @@ jobs:
         if: github.ref_name != 'source'
         run: |
           set -euo pipefail
-          test "$GITHUB_REF_NAME" = "work/pdf-2.1.1"
+          test "$GITHUB_REF_NAME" = "work/pdf-2.1.2"
           git fetch origin source
           SOURCE_HEAD=$(git rev-parse origin/source)
           test "$(git merge-base "$GITHUB_SHA" "$SOURCE_HEAD")" = "$SOURCE_HEAD"

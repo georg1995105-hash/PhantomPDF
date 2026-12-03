@@ -15,7 +15,8 @@ data class Note(
     val text: String = "",
     val created: Long = System.currentTimeMillis(),
     val modified: Long = created,
-    val pinned: Boolean = false
+    val pinned: Boolean = false,
+    val attachments: List<NoteAttachment> = emptyList()
 )
 
 data class NoteImport(val added: Int, val existing: Int, val conflicts: Int)
@@ -24,7 +25,8 @@ object NoteBackup {
         .put("version", 1).put("notes", JSONArray().apply {
             notes.forEach { note ->
                 put(JSONObject().put("id", note.id).put("text", note.text)
-                    .put("created", note.created).put("modified", note.modified).put("pinned", note.pinned))
+                    .put("created", note.created).put("modified", note.modified).put("pinned", note.pinned)
+                    .put("attachments", JSONArray().apply { note.attachments.forEach { a -> put(JSONObject().put("id",a.id).put("name",a.name).put("mime",a.mime).put("size",a.size).put("sha256",a.sha256)) } }))
             }
         }).toString()
 
@@ -35,12 +37,27 @@ object NoteBackup {
         val items = root.getJSONArray("notes")
         require(items.length() <= 50000)
         val ids = HashSet<String>()
+        val attachmentIds = HashSet<String>()
         return List(items.length()) { i ->
             val entry = items.getJSONObject(i)
             val id = entry.get("id") as? String ?: error("Некорректный ID")
             require(id.length in 1..128 && ids.add(id))
             val text = entry.get("text") as? String ?: error("Некорректный текст")
-            require(text.isNotBlank())
+            val attachmentArray = entry.optJSONArray("attachments") ?: JSONArray()
+            require(attachmentArray.length() <= 10000)
+            val attachments = List(attachmentArray.length()) { index ->
+                val a = attachmentArray.getJSONObject(index)
+                val attachmentId = a.getString("id")
+                val name = a.getString("name")
+                val mime = a.getString("mime")
+                val size = a.getLong("size")
+                val sha = a.getString("sha256")
+                require(attachmentId.matches(Regex("[a-f0-9-]{36}")) && attachmentIds.add(attachmentId))
+                require(name.length in 1..180 && '/' !in name && '\\' !in name && name.none { it.isISOControl() })
+                require(mime.length in 1..200 && mime.contains('/') && size >= 0 && sha.matches(Regex("[a-f0-9]{64}")))
+                NoteAttachment(attachmentId,name,mime,size,sha)
+            }
+            require(text.isNotBlank() || attachments.isNotEmpty())
             fun time(key: String): Long {
                 val number = entry.get(key)
                 require(number is Int || number is Long)
@@ -50,7 +67,7 @@ object NoteBackup {
             val modified = time("modified")
             require(modified >= created)
             val pinned = entry.get("pinned") as? Boolean ?: error("Некорректное закрепление")
-            Note(id, text, created, modified, pinned)
+            Note(id, text, created, modified, pinned, attachments)
         }
     }
 
@@ -71,6 +88,7 @@ object NoteBackup {
 }
 
 class NotesStore(context: Context) {
+    val attachments = NoteAttachments(context)
     private val file = AtomicFile(File(context.filesDir, "notes-v1.json"))
     private val initial = runCatching { if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) NoteBackup.decode(file.readFully().toString(Charsets.UTF_8)) else emptyList() }
     var notes by mutableStateOf(initial.getOrDefault(emptyList()))
@@ -87,13 +105,15 @@ class NotesStore(context: Context) {
     }
 
     fun save(note: Note) {
-        if (note.text.isBlank()) return
+        if (note.text.isBlank() && note.attachments.isEmpty()) return
         if (notes.firstOrNull { it.id == note.id } == note) return
         write(notes.filterNot { it.id == note.id } + note)
     }
 
     fun delete(id: String) {
-        if (notes.any { it.id == id }) write(notes.filterNot { it.id == id })
+        val old = notes.firstOrNull { it.id == id } ?: return
+        write(notes.filterNot { it.id == id })
+        old.attachments.forEach { if (notes.none { n -> n.attachments.any { a -> a.id == it.id } }) attachments.remove(it) }
     }
 
     fun export(): String {
@@ -103,6 +123,9 @@ class NotesStore(context: Context) {
 
     fun import(imported: List<Note>): NoteImport {
         val (next, result) = NoteBackup.merge(notes, imported)
+        val files = next.flatMap { it.attachments }
+        require(files.map { it.id }.toSet().size == files.size)
+        require(imported.flatMap { it.attachments }.all(attachments::exists))
         if (result.added > 0) write(next)
         return result
     }
