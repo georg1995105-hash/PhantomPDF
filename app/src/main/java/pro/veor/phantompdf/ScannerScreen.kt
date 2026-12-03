@@ -107,26 +107,21 @@ private fun decodeScan(file: File, max: Int): Bitmap {
     return scaled
 }
 
-// Conservative bright-region estimate. A full-image crop is safer when contrast is weak.
+// Use a local four-sided contour with independent edge support; leave uncertain crops untouched.
 private fun estimateCorners(bitmap: Bitmap): List<ScanPoint> {
-    val small=Bitmap.createScaledBitmap(bitmap,160,160,true)
-    val p=IntArray(160*160);small.getPixels(p,0,160,0,0,160,160)
-    if(small!==bitmap) small.recycle()
-    fun lum(v:Int)=(AndroidColor.red(v)*30+AndroidColor.green(v)*59+AndroidColor.blue(v)*11)/100
-    val border=(0 until 160 step 4).flatMap { i -> listOf(lum(p[i]),lum(p[159*160+i]),lum(p[i*160]),lum(p[i*160+159])) }.sorted()
-    val outer=border[border.size/2]
-    val central=(32 until 128 step 4).flatMap { y -> (32 until 128 step 4).map { x -> lum(p[y*160+x]) } }.sorted()
-    val inner=central[central.size/2]
-    if(inner-outer<24) return fullCorners
-    val threshold=(inner+outer)/2
-    val points=ArrayList<ScanPoint>()
-    for(y in 5..154) for(x in 5..154) {
-        if(lum(p[y*160+x])>threshold && lum(p[(y-2)*160+x])>threshold && lum(p[(y+2)*160+x])>threshold &&
-            lum(p[y*160+x-2])>threshold && lum(p[y*160+x+2])>threshold) points.add(ScanPoint(x/159f,y/159f))
+    val scale=min(1f,192f/max(bitmap.width,bitmap.height))
+    val width=(bitmap.width*scale).roundToInt().coerceAtLeast(1)
+    val height=(bitmap.height*scale).roundToInt().coerceAtLeast(1)
+    if(min(width,height)<24)return fullCorners
+    val small=Bitmap.createScaledBitmap(bitmap,width,height,true)
+    val pixels=IntArray(width*height);small.getPixels(pixels,0,width,0,0,width,height)
+    if(small!==bitmap)small.recycle()
+    for(i in pixels.indices){
+        val color=pixels[i]
+        pixels[i]=(AndroidColor.red(color)*30+AndroidColor.green(color)*59+AndroidColor.blue(color)*11)/100
     }
-    if(points.size<160*160/5) return fullCorners
-    val q=listOf(points.minByOrNull{it.x+it.y}!!,points.maxByOrNull{it.x-it.y}!!,points.maxByOrNull{it.x+it.y}!!,points.minByOrNull{it.x-it.y}!!)
-    return if(validCorners(q)) q else fullCorners
+    val detected=DocumentBoundary.detect(pixels,width,height)?.map { ScanPoint(it.x,it.y) }
+    return detected?.takeIf(::validCorners)?:fullCorners
 }
 private fun validCorners(q:List<ScanPoint>):Boolean {
     if(q.size!=4) return false
@@ -389,7 +384,9 @@ private fun CropPreview(bitmap:Bitmap,points:List<ScanPoint>,enabled:Boolean,onC
                         if(dragging>=0){
                             change.consume()
                             val p=current[dragging]
-                            val next=current.toMutableList().apply{set(dragging,ScanPoint((p.x+delta.x/size.width).coerceIn(0f,1f),(p.y+delta.y/size.height).coerceIn(0f,1f)))}
+                            val width = size.width.coerceAtLeast(1)
+                            val height = size.height.coerceAtLeast(1)
+                            val next=current.toMutableList().apply{set(dragging,ScanPoint((p.x+delta.x/width).coerceIn(0f,1f),(p.y+delta.y/height).coerceIn(0f,1f)))}
                             if(validCorners(next))update(next)
                         }
                     }

@@ -1,9 +1,15 @@
 package pro.veor.phantompdf
 
 import android.net.Uri
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -15,6 +21,12 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -28,7 +40,10 @@ private enum class PdfOperation(val label: String) {
     Pages("Организовать страницы"),
     Split("Разделить на файлы"),
     Protect("Установить пароль"),
-    Unlock("Сохранить открытый PDF")
+    Unlock("Сохранить открытый PDF"),
+    Form("Заполнить форму"),
+    Signature("Подписать от руки"),
+    Print("Печать PDF")
 }
 
 @Composable
@@ -47,6 +62,13 @@ fun PdfToolsScreen(onBack: () -> Unit) {
             PdfTools.Page(text.substringBefore(':').toInt(), text.substringAfter(':').toInt())
         } }
     )) { mutableStateOf<List<PdfTools.Page>>(emptyList()) }
+    var formFields by remember { mutableStateOf<List<PdfTools.FormField>>(emptyList()) }
+    var formValues by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    var signaturePage by remember { mutableStateOf(1) }
+    var signatureCount by remember { mutableStateOf(0) }
+    var strokes by remember { mutableStateOf<List<List<PdfTools.InkPoint>>>(emptyList()) }
+    var currentStroke by remember { mutableStateOf<List<PdfTools.InkPoint>>(emptyList()) }
     var password by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -70,8 +92,13 @@ fun PdfToolsScreen(onBack: () -> Unit) {
         }
     }
 
+    fun clearEditing() {
+        pages = emptyList(); formFields = emptyList(); formValues = emptyMap()
+        preview = null; signaturePage = 1; signatureCount = 0; strokes = emptyList(); currentStroke = emptyList()
+    }
+
     fun reset() {
-        operation = null; sources = emptyList(); pages = emptyList()
+        operation = null; sources = emptyList(); clearEditing()
         password = ""; newPassword = ""; message = null; hasError = false
         staged?.delete(); staged = null
     }
@@ -90,10 +117,47 @@ fun PdfToolsScreen(onBack: () -> Unit) {
         }
     }
 
+    fun loadForm() {
+        val uri = sources.firstOrNull() ?: return
+        val key = password
+        busy = true; message = null; formFields = emptyList(); formValues = emptyMap()
+        scope.launch {
+            try {
+                formFields = withContext(Dispatchers.IO) { engine.supportedFormFields(uri, key) }
+                formValues = formFields.associate { it.name to it.value }
+            } catch(e: CancellationException) { throw e }
+            catch(e: Exception) { fail(e) }
+            finally { busy = false }
+        }
+    }
+
+    fun loadSignaturePage(page: Int) {
+        val uri = sources.firstOrNull() ?: return
+        val key = password
+        busy = true; message = null; preview = null; strokes = emptyList(); currentStroke = emptyList()
+        scope.launch {
+            try {
+                val (count, bitmap) = withContext(Dispatchers.IO) {
+                    val count = engine.pageCount(uri, key)
+                    require(page in 1..count)
+                    count to engine.pagePreview(uri, key, page)
+                }
+                signatureCount = count; signaturePage = page; preview = bitmap
+            } catch(e: CancellationException) { throw e }
+            catch(e: Exception) { fail(e) }
+            finally { busy = false }
+        }
+    }
+
     val pickSingle = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            sources = listOf(uri); pages = emptyList(); message = null
-            if (operation == PdfOperation.Pages) loadPages()
+            sources = listOf(uri); clearEditing(); message = null
+            when(operation) {
+                PdfOperation.Pages -> loadPages()
+                PdfOperation.Form -> loadForm()
+                PdfOperation.Signature -> loadSignaturePage(1)
+                else -> Unit
+            }
         }
     }
     val pickMultiple = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -134,6 +198,14 @@ fun PdfToolsScreen(onBack: () -> Unit) {
         val plan = pages.toList()
         val key = password
         val outputPassword = newPassword
+        val modifiedFields = formValues.filter { (name, value) -> formFields.firstOrNull { it.name == name }?.value != value }
+        val page = signaturePage
+        val ink = strokes.map { it.toList() }
+        if (selected == PdfOperation.Print) {
+            try { printPdf(context, input.single(), key) }
+            catch(e: Exception) { fail(e) }
+            return
+        }
         busy = true; message = null
         scope.launch {
             var temporaryFile: File? = null
@@ -145,6 +217,9 @@ fun PdfToolsScreen(onBack: () -> Unit) {
                         PdfOperation.Split -> engine.split(input.single(), key)
                         PdfOperation.Protect -> engine.protect(input.single(), key, outputPassword)
                         PdfOperation.Unlock -> engine.unlockCopy(input.single(), key)
+                        PdfOperation.Form -> engine.fillForm(input.single(), key, modifiedFields)
+                        PdfOperation.Signature -> engine.signInk(input.single(), key, page, ink)
+                        PdfOperation.Print -> error("Печать обрабатывается системой")
                     }.also { temporaryFile = it }
                 }
                 staged?.delete(); staged = file
@@ -185,12 +260,14 @@ fun PdfToolsScreen(onBack: () -> Unit) {
             Text(operation?.label ?: "Инструменты PDF", style = MaterialTheme.typography.titleLarge)
         }
         if (operation == null) {
-            PdfOperation.values().forEach { option ->
-                FilledTonalButton(onClick = { operation = option; message = null }, modifier = Modifier.fillMaxWidth()) {
-                    Text(option.label)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PdfOperation.values().forEach { option ->
+                    FilledTonalButton(onClick = { operation = option; message = null }, modifier = Modifier.fillMaxWidth()) {
+                        Text(option.label)
+                    }
                 }
+                Text("Все операции выполняются локально. Исходные документы остаются без изменений.", style = MaterialTheme.typography.bodySmall)
             }
-            Text("Все операции выполняются локально. Исходные документы остаются без изменений.", style = MaterialTheme.typography.bodySmall)
         } else {
             OutlinedButton(
                 onClick = {
@@ -206,7 +283,7 @@ fun PdfToolsScreen(onBack: () -> Unit) {
                 Text("Выбрано: ${sources.size}", style = MaterialTheme.typography.bodySmall)
                 if (operation != PdfOperation.Merge) {
                     OutlinedTextField(
-                        value = password, onValueChange = { password = it; if(operation == PdfOperation.Pages) pages = emptyList() },
+                        value = password, onValueChange = { password = it; clearEditing() },
                         label = { Text("Пароль исходного файла (если нужен)") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -238,6 +315,7 @@ fun PdfToolsScreen(onBack: () -> Unit) {
                         if (pages.isEmpty()) OutlinedButton(onClick = ::loadPages, enabled = !locked) { Text("Загрузить страницы") }
                         else {
                             Text("Порядок сверху вниз · поворот · исключение", style = MaterialTheme.typography.bodySmall)
+                            Text("Сохраняется копия без пароля. Удаление страниц не предназначено для скрытия конфиденциальных данных.", style = MaterialTheme.typography.bodySmall)
                             TextButton(enabled = !locked, onClick = ::loadPages) { Text("Сбросить изменения") }
                             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 itemsIndexed(pages, key = { _, page -> page.number }) { index, page ->
@@ -273,8 +351,65 @@ fun PdfToolsScreen(onBack: () -> Unit) {
                         )
                         Text("Сохранится новая копия с шифрованием AES-256. Не забудьте пароль.", style = MaterialTheme.typography.bodySmall)
                     }
-                    PdfOperation.Split -> Text("Каждая страница будет сохранена отдельным PDF в ZIP-архиве.", style = MaterialTheme.typography.bodySmall)
+                    PdfOperation.Split -> Text("Каждая страница будет сохранена отдельным PDF без пароля в ZIP-архиве. Скрытие конфиденциальных данных не гарантируется.", style = MaterialTheme.typography.bodySmall)
                     PdfOperation.Unlock -> Text("Сохранится новая копия без пароля, если указан пароль владельца.", style = MaterialTheme.typography.bodySmall)
+                    PdfOperation.Form -> {
+                        Text("Поддерживаются текстовые поля и флажки AcroForm. XFA и другие виды полей недоступны. Сохранится копия без пароля.", style = MaterialTheme.typography.bodySmall)
+                        if (formFields.isEmpty()) OutlinedButton(onClick = ::loadForm, enabled = !locked) { Text("Загрузить поля") }
+                        else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            itemsIndexed(formFields, key = { _, value -> value.name }) { _, field ->
+                                if(field.checkbox) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(formValues[field.name] == "true", { formValues = formValues + (field.name to it.toString()) }, enabled = !locked)
+                                        Text(field.label, Modifier.weight(1f))
+                                    }
+                                } else OutlinedTextField(
+                                    value = formValues[field.name].orEmpty(), onValueChange = { formValues = formValues + (field.name to it) },
+                                    label = { Text(field.label) }, enabled = !locked, modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                    PdfOperation.Signature -> {
+                        Text("Нарисуйте подпись в нужном месте страницы. Это видимые чернила, не цифровая подпись.", style = MaterialTheme.typography.bodySmall)
+                        val bitmap = preview
+                        if(bitmap == null) OutlinedButton(onClick = { loadSignaturePage(signaturePage) }, enabled = !locked) { Text("Загрузить страницу") }
+                        else {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(enabled = !locked && signaturePage > 1 && strokes.isEmpty(), onClick = { loadSignaturePage(signaturePage-1) }) { Text("‹") }
+                                Text("$signaturePage / $signatureCount", Modifier.weight(1f))
+                                TextButton(enabled = !locked && signaturePage < signatureCount && strokes.isEmpty(), onClick = { loadSignaturePage(signaturePage+1) }) { Text("›") }
+                                TextButton(enabled = !locked && strokes.isNotEmpty(), onClick = { strokes = strokes.dropLast(1) }) { Text("Отменить штрих") }
+                            }
+                            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                val ratio = bitmap.width.toFloat() / bitmap.height
+                                val width = minOf(maxWidth, maxHeight * ratio)
+                                Box(Modifier.width(width).height(width / ratio)) {
+                                    Image(bitmap.asImageBitmap(), contentDescription = "Предпросмотр PDF", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                                    Canvas(Modifier.fillMaxSize().pointerInput(bitmap, locked) {
+                                        if (locked) return@pointerInput
+                                        fun point(offset: Offset) = PdfTools.InkPoint((offset.x / size.width).coerceIn(0f,1f), (offset.y / size.height).coerceIn(0f,1f))
+                                        detectDragGestures(
+                                            onDragStart = { offset -> currentStroke = listOf(point(offset)) },
+                                            onDragEnd = { if(currentStroke.size > 1) strokes = strokes + listOf(currentStroke); currentStroke = emptyList() },
+                                            onDragCancel = { currentStroke = emptyList() }
+                                        ) { change, _ ->
+                                            change.consume()
+                                            currentStroke = currentStroke + point(change.position)
+                                        }
+                                    }) {
+                                        (strokes + listOf(currentStroke)).forEach { stroke ->
+                                            stroke.zipWithNext().forEach { (first, next) ->
+                                                drawLine(Color(0xFF003880), Offset(first.x*size.width, first.y*size.height), Offset(next.x*size.width, next.y*size.height), strokeWidth=2.dp.toPx(), cap=StrokeCap.Round)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Text("Перед сменой страницы отмените штрихи. Сохранится копия без пароля.", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    PdfOperation.Print -> Text("Откроется системное окно печати, где можно выбрать принтер или сохранить страницы как PDF.", style = MaterialTheme.typography.bodySmall)
                     null -> Unit
                 }
                 if (operation != PdfOperation.Merge && operation != PdfOperation.Pages && operation != PdfOperation.Unlock && operation != PdfOperation.Protect) {
@@ -288,10 +423,13 @@ fun PdfToolsScreen(onBack: () -> Unit) {
                         PdfOperation.Protect -> newPassword.isNotBlank()
                         PdfOperation.Unlock -> password.isNotEmpty()
                         PdfOperation.Split -> true
+                        PdfOperation.Form -> formFields.isNotEmpty() && formFields.any { formValues[it.name] != it.value }
+                        PdfOperation.Signature -> preview != null && strokes.any { it.size >= 2 }
+                        PdfOperation.Print -> true
                         null -> false
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Сохранить результат") }
+                ) { Text(if(operation == PdfOperation.Print) "Открыть печать" else "Сохранить результат") }
             }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())

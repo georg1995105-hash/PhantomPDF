@@ -78,7 +78,7 @@ data class PdfHighlight(val page:Int,val color:Int,val left:Float,val top:Float,
 
 data class Document(val id: String, val name: String, val page: Int = 0, val total: Int = 0,
                     val marks: Set<Int> = emptySet(), val opened: Long = System.currentTimeMillis(),
-                    val format: String = "pdf")
+                    val format: String = "pdf", val encrypted: Boolean = false)
 
 class Store(private val context: Context) {
     private val prefs = context.getSharedPreferences("pdf", Context.MODE_PRIVATE)
@@ -138,18 +138,18 @@ class Store(private val context: Context) {
             val id=o.getString("id")
             require(id.matches(Regex("[a-f0-9]{64}")))
             Document(id,o.getString("name"),o.optInt("page").coerceAtLeast(0),o.optInt("total").coerceAtLeast(0),
-                (0 until m.length()).mapNotNull { j -> m.optInt(j,-1).takeIf {it>=0} }.toSet(),o.optLong("opened"),o.optString("format","pdf"))
+                (0 until m.length()).mapNotNull { j -> m.optInt(j,-1).takeIf {it>=0} }.toSet(),o.optLong("opened"),o.optString("format","pdf"),o.optBoolean("encrypted",false))
         }.getOrNull() }.filter { file(it).isFile }
     }.getOrDefault(emptyList())
     private fun save() {
         val a = JSONArray()
         documents.forEach { d -> a.put(JSONObject().put("id",d.id).put("name",d.name).put("page",d.page)
-            .put("format",d.format).put("total",d.total).put("marks",JSONArray(d.marks.sorted())).put("opened",d.opened)) }
+            .put("encrypted",d.encrypted).put("format",d.format).put("total",d.total).put("marks",JSONArray(d.marks.sorted())).put("opened",d.opened)) }
         prefs.edit().putString("docs",a.toString()).apply()
     }
     fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
     fun remove(d: Document) { thumbnails.remove(d.id); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("horizontal:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d).delete() }
-    suspend fun import(uri: Uri): Document = withContext(Dispatchers.IO) {
+    suspend fun import(uri: Uri, password: String? = null): Document = withContext(Dispatchers.IO) {
         val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Документ.pdf"
         val tmp = File.createTempFile("import-", ".tmp", dir)
         try {
@@ -166,12 +166,32 @@ class Store(private val context: Context) {
             val kind=OtherDocumentKind.detect(name,mime)
             val format=previous?.format ?: kind?.name ?: "pdf"
             val target=if(format=="pdf") file(id) else File(dir,"$id.document")
-            val count=if(previous!=null&&target.isFile) previous.total
-                else if(format=="pdf") openRenderer(tmp).use { it.pageCount } else 1
+            var encrypted = previous?.encrypted ?: false
+            val count=if(format!="pdf") 1
+                else if(previous!=null&&target.isFile&&!previous.encrypted) previous.total
+                else if(password!=null || previous?.encrypted==true) {
+                    val info=readPdfAccess(context,tmp,password.orEmpty())
+                    encrypted=info.encrypted
+                    info.pages
+                } else try { openRenderer(tmp).use { it.pageCount } }
+                    catch(e: SecurityException) {
+                        val info=readPdfAccess(context,tmp,"")
+                        encrypted=info.encrypted
+                        info.pages
+                    }
             require(count > 0) { "В документе нет страниц" }
             if (!target.exists()) check(tmp.renameTo(target)) { "Не удалось сохранить файл" }
-            (previous ?: Document(id,name,total=count,format=format)).copy(opened=System.currentTimeMillis())
+            (previous ?: Document(id,name,total=count,format=format,encrypted=encrypted)).copy(opened=System.currentTimeMillis())
         } finally { tmp.delete() }
+    }
+}
+
+internal data class PdfAccess(val pages:Int,val encrypted:Boolean,val copyAllowed:Boolean)
+internal fun readPdfAccess(context:Context,file:File,password:String):PdfAccess {
+    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(context.applicationContext)
+    val memory=com.tom_roush.pdfbox.io.MemoryUsageSetting.setupTempFileOnly().setTempDir(context.cacheDir)
+    return com.tom_roush.pdfbox.pdmodel.PDDocument.load(file,password,memory).use {
+        PdfAccess(it.numberOfPages,it.isEncrypted,it.currentAccessPermission.canExtractContent())
     }
 }
 
@@ -294,6 +314,12 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     var notesOpen by rememberSaveable { mutableStateOf(false) }
     var scannerOpen by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
+    var lockedUri by remember { mutableStateOf<Uri?>(null) }
+    var unlockedId by remember { mutableStateOf<String?>(null) }
+    var sessionPassword by remember { mutableStateOf("") }
+    var copyAllowed by remember { mutableStateOf(true) }
+    var passwordText by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val notes = remember { NotesStore(context.applicationContext) }
     if(!BuildConfig.RUSTORE_BUILD) UpdateControls(showTrigger = false)
@@ -324,8 +350,9 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
         catch (_: Exception) { android.widget.Toast.makeText(context, "Не удалось сохранить заметку", android.widget.Toast.LENGTH_LONG).show() }
         finally { if (!saved) copied.forEach(notes.attachments::remove); noteConsumed(item) }
     }
-    fun open(uris: List<Uri>) {
+    fun open(uris: List<Uri>, password: String? = null) {
         if(busy || uris.isEmpty()) return
+        if(password!=null) lockedUri=null
         busy = true
         scope.launch {
             var first: Document?=null
@@ -333,21 +360,32 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
             try {
                 for(uri in uris) {
                     try {
-                        val doc=store.import(uri)
+                        val doc=store.import(uri,password)
+                        if(doc.encrypted) {
+                            val access=withContext(Dispatchers.IO){readPdfAccess(context,store.file(doc),password.orEmpty())}
+                            unlockedId=doc.id; sessionPassword=password.orEmpty(); copyAllowed=access.copyAllowed
+                        }
                         store.upsert(doc)
                         if(first==null) first=doc
                     } catch(e: CancellationException) { throw e }
+                    catch(e: com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException) {
+                        lockedUri=uri; passwordError=if(password!=null) "Неверный пароль" else null
+                    }
                     catch(e: Exception) { failed++ }
                 }
-                first?.let { notesOpen=false; scannerOpen=false; toolsOpen=false; current=it.id }
+                first?.let { notesOpen=false; scannerOpen=false; toolsOpen=false; current=it.id; if(lockedUri==null){passwordText="";passwordError=null} }
                 if(failed>0) error=if(first==null) "Не удалось открыть документ. Возможно, формат не поддерживается, файл повреждён или защищён паролем."
                     else "Не удалось открыть файлов: $failed. Остальные сохранены в библиотеке."
             } finally { busy=false }
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> open(listOf(uri)) } }
-    LaunchedEffect(incoming,busy) { if(incoming.isNotEmpty() && !busy) { open(incoming); consumed() } }
+    LaunchedEffect(incoming,busy,scannerOpen,toolsOpen) { if(incoming.isNotEmpty() && !busy && !scannerOpen && !toolsOpen) { open(incoming); consumed() } }
     val doc = store.documents.firstOrNull { it.id == current }
+    LaunchedEffect(current) {
+        if(unlockedId!=current){unlockedId=null;sessionPassword="";copyAllowed=true}
+        passwordText="";passwordError=null
+    }
     var expanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(current) { expanded=false }
     BackHandler(doc != null && !notesOpen && !scannerOpen && !toolsOpen) { if(expanded) expanded=false else current=null }
@@ -369,7 +407,9 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
                     val kind=OtherDocumentKind.values().firstOrNull { it.name==doc.format }
                     if(kind!=null) OtherDocumentScreen(store.file(doc),doc.name,kind,onBack={current=null})
                     else Text("Формат не поддерживается")
-                } else Reader(store,doc,onBack={if(expanded) expanded=false else current=null},onError={error=it; current=null},onFullscreen={onFullscreen(false)},embedded=split,onExpand={expanded=!expanded}) }
+                } else if(doc.encrypted && unlockedId!=doc.id) {
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text("Документ защищён паролем")}
+                } else Reader(store,doc,password=if(doc.encrypted)sessionPassword else null,allowCopy=if(doc.encrypted)copyAllowed else true,onBack={if(expanded) expanded=false else current=null},onError={error=it; current=null},onFullscreen={onFullscreen(false)},embedded=split,onExpand={expanded=!expanded}) }
             } else if(split) Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center) {
                 Text("Выберите документ",color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -377,6 +417,27 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
         if(busy) Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background.copy(alpha=.85f)) {
             Box(contentAlignment=Alignment.Center) { Column(horizontalAlignment=Alignment.CenterHorizontally) { CircularProgressIndicator(); Text("Открываем документ…",Modifier.padding(16.dp)) } }
         }
+    }
+    if(lockedUri!=null || (doc?.encrypted==true && unlockedId!=doc.id)) {
+        fun dismissPassword(){lockedUri=null;passwordText="";passwordError=null;if(doc?.encrypted==true&&unlockedId!=doc.id)current=null}
+        AlertDialog(onDismissRequest={if(!busy)dismissPassword()},title={Text("Пароль PDF")},text={
+            Column {
+                OutlinedTextField(passwordText,{passwordText=it},singleLine=true,label={Text("Пароль документа")},visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation())
+                passwordError?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+            }
+        },confirmButton={TextButton(enabled=!busy,onClick={
+            val uri=lockedUri
+            val pass=passwordText
+            if(uri!=null) { open(listOf(uri),pass) }
+            else if(doc!=null){busy=true; scope.launch {
+                try {
+                    val info=withContext(Dispatchers.IO){readPdfAccess(context,store.file(doc),pass)}
+                    unlockedId=doc.id;sessionPassword=pass;copyAllowed=info.copyAllowed;passwordText="";passwordError=null
+                } catch(e:CancellationException){throw e}
+                catch(e:Exception){passwordError="Не удалось открыть документ. Проверьте пароль."}
+                finally{busy=false}
+            }}
+        }){Text("Открыть")}},dismissButton={TextButton(enabled=!busy,onClick={dismissPassword()}){Text("Отмена")}})
     }
     error?.let { AlertDialog(onDismissRequest={error=null},title={Text("Документ недоступен")},text={Text(it)},confirmButton={TextButton(onClick={error=null}){Text("Понятно")}}) }
 }
@@ -509,7 +570,7 @@ fun DocumentPreview(store: Store, doc: Document) {
 }
 
 @Composable
-fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) -> Unit, onFullscreen: (Boolean)->Unit, embedded: Boolean = false, onExpand: () -> Unit = {}) {
+fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) -> Unit, onFullscreen: (Boolean)->Unit, embedded: Boolean = false, onExpand: () -> Unit = {}, password: String? = null, allowCopy: Boolean = true) {
     val colors=MaterialTheme.colorScheme
     var toolbar by rememberSaveable { mutableStateOf(false) }
     val initialPage = remember(doc.id) { doc.page.coerceIn(0,doc.total.coerceAtLeast(1)-1) }
@@ -620,6 +681,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                     host.onInteraction={latestInteraction()}
                     pdf.setBackgroundColor(android.graphics.Color.WHITE)
                     pdf.fromFile(store.file(doc.id))
+                        .apply { if(password!=null) this.password(password) }
                         .defaultPage(initialPage)
                         .enableSwipe(true)
                         .swipeHorizontal(false)
@@ -631,7 +693,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                         .fitEachPage(true)
                         .pageSeparatorSpacing(0)
                         .zoom(1f,2f,5f)
-                        .enableTextSelection(true)
+                        .enableTextSelection(allowCopy)
                         .selectionPopupEnabled(true)
                         .selectionPopupText("Копировать")
                         .selectionHandleColor(lerp(colors.primary, colors.onPrimary, .25f).toArgb())
@@ -706,7 +768,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                     IconButton(onClick={changeZoom(1.25f)},enabled=ready) {
                         Icon(Icons.Default.Add,"Увеличить масштаб",Modifier.size(20.dp))
                     }
-                    IconButton(onClick={exporting=true},enabled=ready) {
+                    IconButton(onClick={exporting=true},enabled=ready && !doc.encrypted) {
                         Icon(painterResource(R.drawable.ic_reader_image),"Сохранить как изображение",Modifier.size(20.dp))
                     }
                     if(embedded) IconButton(onClick=onExpand) {

@@ -5,6 +5,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDResources
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import org.junit.Assert.*
 import org.junit.Test
@@ -63,6 +68,55 @@ class PdfToolsDeviceTest {
             assertArrayEquals(original, input.readBytes())
         } finally {
             outputFiles.forEach(File::delete)
+            input.delete()
+        }
+    }
+    @Test
+    fun fillTextFieldInkAndPrintSubset() {
+        val tools = PdfTools(context)
+        val input = File.createTempFile("form-test-", ".pdf", context.cacheDir)
+        val outputs = mutableListOf<File>()
+        try {
+            PDDocument().use { doc ->
+                val page = PDPage(PDRectangle.A4)
+                doc.addPage(page)
+                doc.addPage(PDPage(PDRectangle.A5))
+                val form = PDAcroForm(doc)
+                doc.documentCatalog.acroForm = form
+                form.defaultResources = PDResources().apply { put(COSName.getPDFName("Helv"), PDType1Font.HELVETICA) }
+                form.defaultAppearance = "/Helv 12 Tf 0 g"
+                val field = PDTextField(form)
+                field.partialName = "name"
+                val widget = field.widgets[0]
+                widget.rectangle = PDRectangle(60f, 60f, 200f, 32f)
+                widget.page = page
+                page.annotations.add(widget)
+                form.fields.add(field)
+                field.setValue("Original")
+                doc.save(input)
+            }
+            val original = input.readBytes()
+            val uri = Uri.fromFile(input)
+            assertEquals("Original", tools.supportedFormFields(uri).single().value)
+            val filled = tools.fillForm(uri, "", mapOf("name" to "Updated")).also { outputs += it }
+            assertEquals("Updated", tools.supportedFormFields(Uri.fromFile(filled)).single().value)
+            val ink = tools.signInk(Uri.fromFile(filled), "", 2, listOf(listOf(
+                PdfTools.InkPoint(.1f, .1f), PdfTools.InkPoint(.9f, .9f)
+            ))).also { outputs += it }
+            PDDocument.load(ink).use { doc ->
+                assertEquals(2, doc.numberOfPages)
+                assertTrue(doc.getPage(1).hasContents())
+                assertTrue(doc.signatureDictionaries.isEmpty())
+            }
+            assertEquals(2, tools.printPageCount(Uri.fromFile(ink), ""))
+            val subset = tools.printCopy(Uri.fromFile(ink), "", listOf(1)).also { outputs += it }
+            PDDocument.load(subset).use { doc ->
+                assertEquals(1, doc.numberOfPages)
+                assertEquals(PDRectangle.A5.width, doc.getPage(0).mediaBox.width, .01f)
+            }
+            assertArrayEquals(original, input.readBytes())
+        } finally {
+            outputs.forEach(File::delete)
             input.delete()
         }
     }

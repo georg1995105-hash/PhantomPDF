@@ -2,10 +2,18 @@ package pro.veor.phantompdf
 
 import android.content.Context
 import android.net.Uri
+import android.graphics.Bitmap
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
+import com.tom_roush.pdfbox.rendering.PDFRenderer
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import java.io.File
@@ -20,6 +28,143 @@ class PdfTools(private val context: Context) {
     data class Page(val number: Int, val rotation: Int = 0) {
         init {
             require(number >= 1 && rotation % 90 == 0)
+        }
+    }
+    data class FormField(val name: String, val label: String, val value: String, val checkbox: Boolean)
+    data class InkPoint(val x: Float, val y: Float)
+
+    fun supportedFormFields(source: Uri, password: String = ""): List<FormField> = read(source, password) { document ->
+        requireAssemble(document)
+        val form = document.documentCatalog.acroForm ?: throw IllegalArgumentException("В PDF нет заполняемой формы")
+        require(!form.hasXFA()) { "Формы XFA не поддерживаются" }
+        form.fieldTree.mapNotNull { field ->
+            if (field.isReadOnly) null else when (field) {
+                is PDTextField -> FormField(field.fullyQualifiedName, field.alternateFieldName ?: field.fullyQualifiedName, field.valueAsString, false)
+                is PDCheckBox -> FormField(field.fullyQualifiedName, field.alternateFieldName ?: field.fullyQualifiedName, field.isChecked.toString(), true)
+                else -> null
+            }
+        }.also { require(it.isNotEmpty()) { "Не найдены доступные текстовые поля и флажки AcroForm" } }
+    }
+
+    /** Edit basic AcroForm text and checkbox fields; keep all other fields unchanged. */
+    fun fillForm(source: Uri, password: String, values: Map<String, String>): File = staged { output ->
+        read(source, password) { document ->
+            requireAssemble(document)
+            val form = document.documentCatalog.acroForm ?: error("В PDF нет заполняемой формы")
+            require(!form.hasXFA()) { "Формы XFA не поддерживаются" }
+            require(values.isNotEmpty())
+            val originalNeedAppearances = form.needAppearances
+            form.needAppearances = false
+            var fallbackFont: PDType0Font? = null
+            values.forEach { (name, value) ->
+                val field = form.getField(name) ?: error("Поле формы не найдено")
+                require(!field.isReadOnly) { "Поле формы нельзя изменить" }
+                when (field) {
+                    is PDTextField -> {
+                        if (value != field.valueAsString) {
+                            // PDF default Helvetica may not encode Cyrillic. Embed a local fallback
+                            // font only when needed and retain the existing field's text size.
+                            if (value.any { it.code > 127 }) {
+                                val font = fallbackFont ?: run {
+                                    val local = listOf("/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf")
+                                        .map(::File).firstOrNull { it.isFile }
+                                        ?: error("Не найден системный шрифт для выбранного текста")
+                                    local.inputStream().use { PDType0Font.load(document, it, false) }.also { fallbackFont = it }
+                                }
+                                val resources = form.defaultResources ?: PDResources().also { form.defaultResources = it }
+                                val alias = COSName.getPDFName("PDFProFormFont")
+                                resources.put(alias, font)
+                                val da = field.defaultAppearance.orEmpty()
+                                val size = Regex("/[^ ]+ +([0-9.]+) +Tf").find(da)?.groupValues?.get(1) ?: "0"
+                                field.defaultAppearance = "/PDFProFormFont $size Tf 0 g"
+                            }
+                            field.setValue(value)
+                        }
+                    }
+                    is PDCheckBox -> when (value) {
+                        "true" -> field.check()
+                        "false" -> field.unCheck()
+                        else -> error("Некорректное значение флажка")
+                    }
+                    else -> error("Этот тип поля не поддерживается")
+                }
+            }
+            form.needAppearances = originalNeedAppearances
+            document.isAllSecurityToBeRemoved = true
+            document.save(output)
+        }
+    }
+
+    fun pagePreview(source: Uri, password: String, page: Int): Bitmap = read(source, password) { document ->
+        requireAssemble(document)
+        require(page in 1..document.numberOfPages)
+        val box = document.getPage(page - 1).cropBox
+        require(box.width > 0 && box.height > 0 && box.width.isFinite() && box.height.isFinite())
+        val scale = (1200f / maxOf(box.width, box.height)).coerceAtMost(2f)
+        PDFRenderer(document).renderImage(page - 1, scale)
+    }
+
+    /** Draw visible vector ink on the page. This is not a digital signature. */
+    fun signInk(source: Uri, password: String, page: Int, strokes: List<List<InkPoint>>): File = staged { output ->
+        require(strokes.any { it.size >= 2 }) { "Нарисуйте подпись" }
+        require(strokes.flatten().all { it.x.isFinite() && it.y.isFinite() && it.x in 0f..1f && it.y in 0f..1f })
+        read(source, password) { document ->
+            requireAssemble(document)
+            require(page in 1..document.numberOfPages)
+            val target = document.getPage(page - 1)
+            val box = target.cropBox
+            val rotation = (target.rotation % 360 + 360) % 360
+            fun coordinates(point: InkPoint): Pair<Float, Float> {
+                val (x, y) = when (rotation) {
+                    90 -> point.y to point.x
+                    180 -> (1f - point.x) to point.y
+                    270 -> (1f - point.y) to (1f - point.x)
+                    else -> point.x to (1f - point.y)
+                }
+                return box.lowerLeftX + x * box.width to box.lowerLeftY + y * box.height
+            }
+            PDPageContentStream(document, target, PDPageContentStream.AppendMode.APPEND, true, true).use { stream ->
+                stream.setStrokingColor(0f, 0.22f, 0.50f)
+                stream.setLineWidth(1.5f)
+                stream.setLineCapStyle(1)
+                stream.setLineJoinStyle(1)
+                strokes.filter { it.size >= 2 }.forEach { stroke ->
+                    val first = coordinates(stroke.first())
+                    stream.moveTo(first.first, first.second)
+                    stroke.drop(1).forEach { point ->
+                        val (x, y) = coordinates(point)
+                        stream.lineTo(x, y)
+                    }
+                    stream.stroke()
+                }
+            }
+            document.isAllSecurityToBeRemoved = true
+            document.save(output)
+        }
+    }
+
+    fun printPageCount(source: Uri, password: String): Int = read(source, password) { document ->
+        require(document.currentAccessPermission.canPrint()) { "Печать запрещена владельцем документа" }
+        document.numberOfPages
+    }
+
+    fun printCopy(source: Uri, password: String, selectedPages: List<Int>): File = staged { output ->
+        read(source, password) { document ->
+            require(document.currentAccessPermission.canPrint()) { "Печать запрещена владельцем документа" }
+            require(selectedPages.isNotEmpty() && selectedPages.all { it in 0 until document.numberOfPages })
+            if (selectedPages == (0 until document.numberOfPages).toList()) {
+                document.isAllSecurityToBeRemoved = true
+                document.save(output)
+            } else {
+                PDDocument(memory()).use { result ->
+                    selectedPages.forEach { index ->
+                        val original = document.getPage(index)
+                        val page = result.importPage(original)
+                        page.resources = original.resources
+                    }
+                    result.save(output)
+                }
+            }
         }
     }
 
