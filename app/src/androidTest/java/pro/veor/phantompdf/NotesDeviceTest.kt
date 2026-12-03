@@ -119,7 +119,7 @@ class NotesDeviceTest {
         }
         click("Заметки")
         click("Новая заметка")
-        val editor = device.wait(Until.findObject(By.clazz("android.widget.EditText")), 12000)
+        val editor = device.wait(Until.findObject(By.clazz("android.widget.EditText").focused(true)), 12000)
         assertNotNull(editor)
         val value = "{\"hello\":true,\"number\":123}"
         editor.text = value

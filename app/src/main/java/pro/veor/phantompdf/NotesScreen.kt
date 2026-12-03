@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -39,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.doOnAttach
 import kotlinx.coroutines.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -46,16 +49,16 @@ import java.util.Locale
 
 private fun dateLabel(time: Long) = SimpleDateFormat("d MMMM · HH:mm", Locale("ru")).format(Date(time))
 private fun Context.noteToast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-private const val MAX_IMPORT = 16 * 1024 * 1024
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NotesScreen(store: NotesStore, onBack: () -> Unit) {
+fun NotesScreen(store: NotesStore, onBack: () -> Unit, openId: String? = null, onOpened: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var draftCreated by rememberSaveable { mutableLongStateOf(0L) }
+    LaunchedEffect(openId) { if(openId != null) { selected = openId; onOpened() } }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
@@ -67,21 +70,22 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit) {
             busy = true
             scope.launch {
                 try {
-                    val imported = withContext(Dispatchers.IO) {
-                        val raw = context.contentResolver.openInputStream(uri)?.use { input ->
-                            val output = java.io.ByteArrayOutputStream()
-                            val buf = ByteArray(8192)
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                require(output.size() + n <= MAX_IMPORT)
-                                output.write(buf, 0, n)
-                            }
-                            output.toByteArray().toString(Charsets.UTF_8)
+                    val (imported, created) = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->
+                            input.mark(4)
+                            val zip = input.read() == 0x50 && input.read() == 0x4b
+                            input.reset()
+                            if(zip) store.attachments.readArchive(input)
+                            else NoteBackup.decode(readNoteMetadata(input)).also { notes ->
+                                require(notes.none { it.attachments.isNotEmpty() })
+                            } to emptyList<NoteAttachment>()
                         } ?: error("Файл недоступен")
-                        NoteBackup.decode(raw)
                     }
-                    val result = store.import(imported)
+                    val result = try { store.import(imported) }
+                    finally {
+                        val used = store.notes.flatMap { it.attachments }.map { it.id }.toSet()
+                        created.filterNot { it.id in used }.forEach(store.attachments::remove)
+                    }
                     show("Добавлено: ${result.added}. Уже есть: ${result.existing}." +
                         if (result.conflicts > 0) " Конфликтов ID: ${result.conflicts}; исходные заметки не заменены." else "")
                 } catch (e: CancellationException) { throw e }
@@ -90,22 +94,29 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit) {
             }
         }
     }
-    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
-            busy = true
-            scope.launch {
-                try {
-                    val data = store.export()
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(data.toByteArray(Charsets.UTF_8)) } ?: error("Файл недоступен")
-                    }
-                    show("Заметки экспортированы")
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { show("Не удалось экспортировать заметки") }
-                finally { busy = false }
-            }
+    fun exportTo(uri: Uri?, archive: Boolean) {
+        if(uri == null) return
+        busy = true
+        scope.launch {
+            try {
+                val snapshot = store.notes.toList()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        if(archive) store.attachments.writeArchive(snapshot, out)
+                        else {
+                            require(snapshot.none { it.attachments.isNotEmpty() })
+                            out.write(NoteBackup.encode(snapshot).toByteArray(Charsets.UTF_8))
+                        }
+                    } ?: error("Файл недоступен")
+                }
+                show("Заметки экспортированы")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { show("Не удалось экспортировать заметки") }
+            finally { busy = false }
         }
     }
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { exportTo(it, false) }
+    val archivePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { exportTo(it, true) }
     BackHandler { if (selected != null) selected = null else if (search) { search = false; query = "" } else onBack() }
     selected?.let { id ->
         val note = store.notes.firstOrNull { it.id == id } ?: Note(id = id, created = draftCreated, modified = draftCreated)
@@ -128,7 +139,7 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit) {
                 IconButton(onClick = { search = true }) { Icon(Icons.Default.Search, "Поиск заметок") }
             }
         }
-        val items = store.notes.filter { it.text.contains(query, true) }
+        val items = store.notes.filter { it.text.contains(query, true) || it.attachments.any { a -> a.name.contains(query,true) } }
             .sortedWith(compareByDescending<Note> { it.pinned }.thenByDescending { it.modified }.thenBy { it.id })
         if (items.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(if (!store.readable) "Не удалось прочитать заметки" else if (query.isNotBlank()) "Ничего не найдено" else "Нет заметок", color = colors.onSurfaceVariant)
@@ -141,11 +152,14 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit) {
                             val preview = remember(note.text, colors) { jsonPreview(note.text, colors.background.luminance() < .45f) }
                             Text(preview, Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(colors.background).padding(10.dp),
                                 fontFamily = FontFamily.Monospace, maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                        } else {
+                        } else if(note.text.isNotBlank()) {
                             val isLink = android.util.Patterns.WEB_URL.matcher(note.text.trim()).matches()
                             Text(note.text, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
                                 color = if (isLink) colors.primary else colors.onSurface,
                                 textDecoration = if (isLink) TextDecoration.Underline else TextDecoration.None)
+                        }
+                        if(note.attachments.isNotEmpty()) {
+                            Text("📎  ${note.attachments.joinToString(", ") { it.name }}", maxLines=2, overflow=TextOverflow.Ellipsis, color=colors.primary,style=MaterialTheme.typography.bodySmall)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(dateLabel(note.modified), Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
@@ -166,8 +180,12 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit) {
         }
     }
     if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, containerColor = colors.surfaceContainerHigh) {
-        MenuRow("Экспорт заметок (JSON)", "↓") { menu = false; exportPicker.launch("Phantom-Notes.json") }
-        MenuRow("Импорт заметок (JSON)", "↑") { menu = false; importPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+        val withFiles = store.notes.any { it.attachments.isNotEmpty() }
+        MenuRow(if(withFiles) "Экспорт заметок (ZIP с файлами)" else "Экспорт заметок (JSON)", "↓") {
+            menu = false
+            if(withFiles) archivePicker.launch("Phantom-Notes.zip") else exportPicker.launch("Phantom-Notes.json")
+        }
+        MenuRow("Импорт заметок (JSON / ZIP)", "↑") { menu = false; importPicker.launch(arrayOf("application/json", "application/zip", "application/x-zip-compressed", "text/plain", "application/octet-stream")) }
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -181,6 +199,9 @@ private fun NoteEditor(store: NotesStore, initial: Note, onBack: () -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     val isNew = rememberSaveable { store.notes.none { it.id == initial.id } }
     var text by remember { mutableStateOf(initial.text) }
+    var attached by remember { mutableStateOf(initial.attachments) }
+    var pendingRemoval by remember { mutableStateOf<NoteAttachment?>(null) }
+    var focusOnCreate by rememberSaveable { mutableStateOf(isNew) }
     var pinned by rememberSaveable { mutableStateOf(initial.pinned) }
     var modified by rememberSaveable { mutableLongStateOf(initial.modified) }
     var menu by remember { mutableStateOf(false) }
@@ -192,7 +213,7 @@ private fun NoteEditor(store: NotesStore, initial: Note, onBack: () -> Unit) {
     fun persist(): Boolean {
         return try {
             // Clearing a draft does not create an empty note; an existing note can be deleted only after confirmation.
-            if (text.isNotBlank()) store.save(initial.copy(text = text, pinned = pinned, modified = modified))
+            if (text.isNotBlank() || attached.isNotEmpty()) store.save(initial.copy(text = text, pinned = pinned, modified = modified, attachments = attached))
             saveFailed = false
             true
         } catch (_: Exception) {
@@ -208,15 +229,41 @@ private fun NoteEditor(store: NotesStore, initial: Note, onBack: () -> Unit) {
         persist()
     }
     fun finish() {
-        if (text.isBlank() && store.notes.any { it.id == initial.id }) {
+        if (text.isBlank() && attached.isEmpty() && store.notes.any { it.id == initial.id }) {
             keyboard?.hide()
             deleting = true
         } else if (persist()) { keyboard?.hide(); onBack() }
     }
-    BackHandler { finish() }
+    val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if(uris.isNotEmpty()) {
+            busy = true
+            scope.launch {
+                val copied = mutableListOf<NoteAttachment>()
+                var failures = 0
+                var committed = false
+                val old = attached
+                try {
+                    for(uri in uris) {
+                        try { copied += store.attachments.copy(uri) }
+                        catch(e: CancellationException) { throw e }
+                        catch(_: Exception) { failures++ }
+                    }
+                    attached = old + copied
+                    modified = maxOf(System.currentTimeMillis(), initial.created)
+                    committed = persist()
+                    if(!committed) attached = old
+                    if(failures > 0) context.noteToast("Не удалось прикрепить файлов: $failures")
+                } finally {
+                    if(!committed) copied.forEach(store.attachments::remove)
+                    busy = false
+                }
+            }
+        }
+    }
+    BackHandler { if(!busy) finish() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = ::finish) { Icon(Icons.Default.ArrowBack, "Назад") }
+            IconButton(onClick = ::finish, enabled=!busy) { Icon(Icons.Default.ArrowBack, "Назад") }
             Text(if (isNew) "Новая запись" else "Заметка", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             IconButton(onClick = { pinned = !pinned; modified = maxOf(System.currentTimeMillis(), initial.created); persist() }) {
                 Icon(painterResource(if (pinned) R.drawable.ic_pin_filled else R.drawable.ic_pin), if (pinned) "Открепить заметку" else "Закрепить заметку", tint = if (pinned) colors.primary else colors.onSurfaceVariant)
@@ -229,9 +276,52 @@ private fun NoteEditor(store: NotesStore, initial: Note, onBack: () -> Unit) {
                     if (json) Text("JSON", color = colors.primary, style = MaterialTheme.typography.labelSmall)
                 }
                 Spacer(Modifier.height(8.dp))
-                AndroidView(factory = { NoteEditText(it) }, modifier = Modifier.weight(1f).fillMaxWidth()
+                AndroidView(factory = { ctx -> NoteEditText(ctx).also { view ->
+                    if(focusOnCreate) {
+                        focusOnCreate=false
+                        view.doOnAttach {
+                            view.post {
+                                view.isFocusableInTouchMode=true
+                                view.requestFocus()
+                                view.postDelayed({
+                                    if(view.isAttachedToWindow && view.hasFocus()) {
+                                        androidx.core.view.ViewCompat.getWindowInsetsController(view)
+                                            ?.show(androidx.core.view.WindowInsetsCompat.Type.ime())
+                                        (ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                                            .showSoftInput(view, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                                    }
+                                }, 150)
+                            }
+                        }
+                    }
+                } }, modifier = Modifier.weight(1f).fillMaxWidth()
                     .clip(RoundedCornerShape(9.dp)).background(if (json) colors.background else colors.surface),
                     update = { view -> view.bind(text, json, colors.onSurface.toArgb(), colors.onSurfaceVariant.toArgb(), colors.primary.toArgb(), colors.background.luminance() < .45f, ::edit) })
+                if(attached.isNotEmpty()) {
+                    LazyRow(Modifier.fillMaxWidth().padding(top=8.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        items(attached, key={it.id}) { attachment ->
+                            var actionMenu by remember { mutableStateOf(false) }
+                            Card(shape=RoundedCornerShape(10.dp),colors=CardDefaults.cardColors(containerColor=colors.background)) {
+                                Row(Modifier.width(210.dp).padding(start=10.dp), verticalAlignment=Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f).clickable {
+                                        try { store.attachments.open(attachment) } catch(_:Exception) { context.noteToast("Не удалось открыть файл") }
+                                    }.padding(vertical=8.dp)) {
+                                        Text("📎  ${attachment.name}", maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall)
+                                        Text(android.text.format.Formatter.formatFileSize(context,attachment.size),style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
+                                    }
+                                    Box {
+                                        IconButton(onClick={actionMenu=true}, enabled=!busy) { Icon(Icons.Default.MoreVert,"Действия файла") }
+                                        DropdownMenu(expanded=actionMenu,onDismissRequest={actionMenu=false}) {
+                                            DropdownMenuItem(text={Text("Открыть")},onClick={actionMenu=false;try {store.attachments.open(attachment)} catch(_:Exception){context.noteToast("Не удалось открыть файл")}})
+                                            DropdownMenuItem(text={Text("Поделиться")},onClick={actionMenu=false;try {store.attachments.share(listOf(attachment))} catch(_:Exception){context.noteToast("Не удалось отправить файл")}})
+                                            DropdownMenuItem(text={Text("Удалить вложение")},onClick={actionMenu=false;pendingRemoval=attachment})
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (json) {
                     HorizontalDivider(Modifier.padding(top = 10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -245,8 +335,8 @@ private fun NoteEditor(store: NotesStore, initial: Note, onBack: () -> Unit) {
         if (saveFailed) Text("Не удалось сохранить заметку. Повторите попытку.", color = colors.error, style = MaterialTheme.typography.bodySmall)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NoteActionButton("Меню заметки", onClick = { keyboard?.hide(); menu = true }, enabled = !busy && (text.isNotBlank() || store.notes.any { it.id == initial.id })) { Icon(Icons.Default.MoreVert, null) }
-            Button(onClick = ::finish, modifier = Modifier.weight(1f).height(54.dp), shape = RoundedCornerShape(14.dp)) { Text("✓  Готово") }
+            NoteActionButton("Меню заметки", onClick = { keyboard?.hide(); menu = true }, enabled = !busy) { Icon(Icons.Default.MoreVert, null) }
+            Button(onClick = ::finish, enabled=!busy, modifier = Modifier.weight(1f).height(54.dp), shape = RoundedCornerShape(14.dp)) { Text("✓  Готово") }
             NoteActionButton("Копировать содержимое", onClick = {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Заметка", text))
@@ -265,6 +355,11 @@ private fun NoteEditor(store: NotesStore, initial: Note, onBack: () -> Unit) {
         }
     }
     if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, containerColor = colors.surfaceContainerHigh) {
+        MenuRow("Прикрепить файлы", "＋") { menu=false; attachPicker.launch(arrayOf("*/*")) }
+        if(attached.isNotEmpty()) MenuRow("Поделиться вложениями", "↗") {
+            menu=false
+            try { store.attachments.share(attached,text) } catch(_:Exception){context.noteToast("Не удалось отправить файлы")}
+        }
         if (text.isNotBlank()) {
             MenuRow("Поделиться текстом", "↗") { send("text") }
             MenuRow("Отправить как TXT", "▤") { send("txt") }
@@ -272,8 +367,23 @@ private fun NoteEditor(store: NotesStore, initial: Note, onBack: () -> Unit) {
             if (formatted != null) MenuRow("Отправить как JSON", "{}") { send("json") }
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
         }
-        MenuRow("Удалить заметку", "×", danger = true) { menu = false; deleting = true }
+        if(store.notes.any { it.id == initial.id }) MenuRow("Удалить заметку", "×", danger = true) { menu = false; deleting = true }
         Spacer(Modifier.height(12.dp))
+    }
+    pendingRemoval?.let { attachment ->
+        AlertDialog(onDismissRequest={pendingRemoval=null}, title={Text("Удалить вложение?")},
+            text={Text(attachment.name)}, dismissButton={TextButton(onClick={pendingRemoval=null}){Text("Отмена")}},
+            confirmButton={TextButton(onClick={
+                val old=attached
+                attached=old.filterNot{it.id==attachment.id}
+                modified=maxOf(System.currentTimeMillis(),initial.created)
+                try {
+                    if(attached.isEmpty() && text.isBlank()) {store.delete(initial.id);onBack()}
+                    else if(persist()) store.attachments.remove(attachment)
+                    else attached=old
+                } catch(_:Exception) {attached=old;context.noteToast("Не удалось удалить вложение")}
+                pendingRemoval=null
+            }){Text("Удалить")}})
     }
     if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Удалить заметку?") },
         text = { Text("Запись будет удалена.") },

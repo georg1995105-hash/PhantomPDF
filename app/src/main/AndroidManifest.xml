@@ -50,5 +50,14 @@
                 <data android:pathSuffix=".PDF"/>
             </intent-filter>
         </activity>
+        <activity-alias android:name=".ShareToNotes" android:targetActivity=".MainActivity"
+            android:exported="true" android:label="Phantom PDF — Заметки">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
+        </activity-alias>
     </application>
 </manifest>
