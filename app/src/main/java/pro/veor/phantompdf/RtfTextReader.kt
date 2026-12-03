@@ -147,7 +147,7 @@ internal fun parseRtfText(bytes: ByteArray): String {
                             "deff" -> if (number != null) defaultFont = number
                             "f" -> if (number != null) state.font = number
                             "fcharset" -> if (state.inFontTable && state.font >= 0 && number != null) {
-                                fontCodePage(number)?.let { fonts.putIfAbsent(state.font, it) }
+                                fontCodePage(number)?.let { if (!fonts.containsKey(state.font)) fonts[state.font] = it }
                             }
                             "cpg" -> if (number != null && number in 1..65535) {
                                 if (state.inFontTable && state.font >= 0) fonts[state.font] = number
