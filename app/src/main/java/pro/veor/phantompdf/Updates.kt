@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -109,6 +111,7 @@ class Updates(private val context: Context) {
             val length=c.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
             require(length<0 || length==info.bytes) { "Неверный размер APK" }
             var received=0L
+            var lastReported=0L
             c.inputStream.use { input ->
                 temp.outputStream().use { output ->
                     val buffer=ByteArray(65536)
@@ -119,7 +122,10 @@ class Updates(private val context: Context) {
                         received+=n
                         require(received<=info.bytes) { "Неверный размер APK" }
                         output.write(buffer,0,n);digest.update(buffer,0,n)
-                        withContext(Dispatchers.Main) { progress(received.toFloat()/info.bytes) }
+                        if (received == info.bytes || received - lastReported >= (info.bytes / 100).coerceAtLeast(65536L)) {
+                            lastReported=received
+                            withContext(Dispatchers.Main) { progress(received.toFloat()/info.bytes) }
+                        }
                     }
                 }
             }
@@ -134,11 +140,10 @@ class Updates(private val context: Context) {
             final
         } finally { temp.delete();c.disconnect() }
     }
+    fun canInstall(): Boolean = Build.VERSION.SDK_INT < 26 || pm.canRequestPackageInstalls()
+    fun permissionIntent() = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName))
     fun install(file: File): Boolean {
-        if(Build.VERSION.SDK_INT>=26 && !pm.canRequestPackageInstalls()) {
-            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return false
-        }
+        if(!canInstall()) return false
         val uri=FileProvider.getUriForFile(context,context.packageName+".updates",file)
         context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -147,7 +152,7 @@ class Updates(private val context: Context) {
 }
 
 @Composable
-fun UpdateControls() {
+fun UpdateControls(showTrigger: Boolean = true) {
     val context=LocalContext.current
     val updater=remember { Updates(context) }
     val scope=rememberCoroutineScope()
@@ -157,25 +162,50 @@ fun UpdateControls() {
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(-1f) }
     var downloaded by remember { mutableStateOf<File?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val apk = downloaded
+        if (apk != null && apk.isFile && updater.canInstall()) {
+            try { updater.install(apk); status = "Подтвердите установку в Android" }
+            catch (_: Exception) { status = "Не удалось запустить установку" }
+        } else status = "Для обновления разрешите установку из Phantom PDF"
+    }
+    fun beginInstall(file: File) {
+        try {
+            if (updater.canInstall()) {
+                updater.install(file)
+                status = "Подтвердите установку в Android"
+            } else {
+                status = "Разрешите установку из Phantom PDF"
+                permission.launch(updater.permissionIntent())
+            }
+        } catch (_: Exception) {
+            status = "Не удалось запустить установку"
+        }
+    }
 
-    fun checkNow() {
+    fun checkNow(automatic: Boolean = false) {
         if(busy)return
         busy=true;progress=-1f;status="Проверяем обновления…"
         scope.launch {
             try {
                 available=updater.check()
+                updater.markAutoCheck()
                 status=if(available==null) "У вас последняя версия" else "Доступна версия ${available?.name}"
+                if (automatic && available != null) dialog = true
             } catch(e: CancellationException){throw e}
             catch(e:Exception){status="Не удалось проверить обновления. Повторите позже."}
             finally {busy=false}
         }
     }
 
-    LaunchedEffect(Unit) {
-        if(updater.shouldAutoCheck()){updater.markAutoCheck();checkNow()}
+    if (!showTrigger) {
+        LaunchedEffect(Unit) {
+            if(updater.shouldAutoCheck()) checkNow(automatic = true)
+        }
+    } else {
+        if(available!=null) Button(onClick={dialog=true}) { Text("Обновить") }
+        else OutlinedButton(onClick={dialog=true;checkNow()}) { Text("Обновления",style=MaterialTheme.typography.labelMedium) }
     }
-    if(available!=null) Button(onClick={dialog=true}) { Text("Обновить") }
-    else OutlinedButton(onClick={dialog=true;checkNow()}) { Text("Обновления",style=MaterialTheme.typography.labelMedium) }
 
     if(dialog) AlertDialog(
         onDismissRequest={if(!busy)dialog=false},
@@ -198,21 +228,21 @@ fun UpdateControls() {
                 val file=downloaded
                 val info=available
                 if(file!=null && file.isFile) {
-                    try { status=if(updater.install(file)) "Подтвердите установку в Android" else "Разрешите установку из Phantom PDF, затем нажмите «Установить»" }
-                    catch(e:Exception){status="Не удалось запустить установку"}
+                    beginInstall(file)
                 } else if(info!=null){
                     downloaded=null
                     busy=true;progress=0f;status="Скачиваем обновление…"
                     scope.launch {
                         try {
-                            downloaded=updater.download(info){progress=it}
-                            status="Обновление проверено и готово к установке"
+                            val verified=updater.download(info){progress=it}
+                            downloaded=verified
+                            beginInstall(verified)
                         } catch(e:CancellationException){throw e}
                         catch(e:Exception){status="Не удалось скачать или проверить APK. Повторите позже."}
                         finally{busy=false;progress=-1f}
                     }
                 } else checkNow()
-            }){Text(if(downloaded!=null)"Установить" else if(available!=null)"Скачать" else "Проверить")}
+            }){Text(if(downloaded!=null)"Установить" else if(available!=null)"Обновить" else "Проверить")}
         },
         dismissButton={TextButton(enabled=!busy,onClick={dialog=false}){Text("Закрыть")}}
     )
