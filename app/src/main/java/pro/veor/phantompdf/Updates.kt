@@ -111,6 +111,7 @@ class Updates(private val context: Context) {
             val length=c.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
             require(length<0 || length==info.bytes) { "Неверный размер APK" }
             var received=0L
+            var lastReported=0L
             c.inputStream.use { input ->
                 temp.outputStream().use { output ->
                     val buffer=ByteArray(65536)
@@ -121,7 +122,10 @@ class Updates(private val context: Context) {
                         received+=n
                         require(received<=info.bytes) { "Неверный размер APK" }
                         output.write(buffer,0,n);digest.update(buffer,0,n)
-                        withContext(Dispatchers.Main) { progress(received.toFloat()/info.bytes) }
+                        if (received == info.bytes || received - lastReported >= (info.bytes / 100).coerceAtLeast(65536L)) {
+                            lastReported=received
+                            withContext(Dispatchers.Main) { progress(received.toFloat()/info.bytes) }
+                        }
                     }
                 }
             }
@@ -148,7 +152,7 @@ class Updates(private val context: Context) {
 }
 
 @Composable
-fun UpdateControls() {
+fun UpdateControls(showTrigger: Boolean = true) {
     val context=LocalContext.current
     val updater=remember { Updates(context) }
     val scope=rememberCoroutineScope()
@@ -179,7 +183,7 @@ fun UpdateControls() {
         }
     }
 
-    fun checkNow() {
+    fun checkNow(automatic: Boolean = false) {
         if(busy)return
         busy=true;progress=-1f;status="Проверяем обновления…"
         scope.launch {
@@ -187,17 +191,21 @@ fun UpdateControls() {
                 available=updater.check()
                 updater.markAutoCheck()
                 status=if(available==null) "У вас последняя версия" else "Доступна версия ${available?.name}"
+                if (automatic && available != null) dialog = true
             } catch(e: CancellationException){throw e}
             catch(e:Exception){status="Не удалось проверить обновления. Повторите позже."}
             finally {busy=false}
         }
     }
 
-    LaunchedEffect(Unit) {
-        if(updater.shouldAutoCheck()){checkNow()}
+    if (!showTrigger) {
+        LaunchedEffect(Unit) {
+            if(updater.shouldAutoCheck()) checkNow(automatic = true)
+        }
+    } else {
+        if(available!=null) Button(onClick={dialog=true}) { Text("Обновить") }
+        else OutlinedButton(onClick={dialog=true;checkNow()}) { Text("Обновления",style=MaterialTheme.typography.labelMedium) }
     }
-    if(available!=null) Button(onClick={dialog=true}) { Text("Обновить") }
-    else OutlinedButton(onClick={dialog=true;checkNow()}) { Text("Обновления",style=MaterialTheme.typography.labelMedium) }
 
     if(dialog) AlertDialog(
         onDismissRequest={if(!busy)dialog=false},

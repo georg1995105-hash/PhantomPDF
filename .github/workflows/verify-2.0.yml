@@ -1,8 +1,6 @@
 name: Verify PDF development
 on:
   workflow_dispatch:
-  push:
-    branches: [work/pdf-notes-2.1]
 permissions:
   contents: read
 concurrency:

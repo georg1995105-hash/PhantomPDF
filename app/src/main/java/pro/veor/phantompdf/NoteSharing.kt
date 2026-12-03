@@ -47,12 +47,13 @@ suspend fun shareNoteFile(context: Context, text: String, format: String) {
     }, "Отправить как ${format.uppercase()}"))
 }
 
-private fun writeNotePdf(file: File, text: String) {
+internal fun writeNotePdf(file: File, text: String) {
     val pageWidth = 595; val pageHeight = 842; val margin = 45
     val paint = TextPaint(PaintFlags).apply { color = Color.BLACK; textSize = 12f }
     val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, pageWidth - margin * 2)
         .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build()
-    PdfDocument().use { pdf ->
+    val pdf = PdfDocument()
+    try {
         var first = 0
         var pageNumber = 1
         while (first < layout.lineCount) {
@@ -70,6 +71,6 @@ private fun writeNotePdf(file: File, text: String) {
             first = end
         }
         file.outputStream().use(pdf::writeTo)
-    }
+    } finally { pdf.close() }
 }
 private const val PaintFlags = android.graphics.Paint.ANTI_ALIAS_FLAG

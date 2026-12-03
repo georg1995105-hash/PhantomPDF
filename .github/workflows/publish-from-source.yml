@@ -60,19 +60,6 @@ jobs:
             grep -B 1 -A 4 'Error:' "$report" || true
           done < <(find app/build -name 'lint-results-debug.txt' -type f)
           exit "$result"
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Verify notes on Android phone emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7
-          script: bash gradlew --console=plain --no-daemon :app:connectedDebugAndroidTest
       - name: Sign and verify APK
         env:
           SIGNING_BUNDLE: ${{ secrets.PHANTOM_PDF_SIGNING_BUNDLE }}
@@ -112,6 +99,19 @@ jobs:
           "$SDKBT/zipalign" -c -P 16 4 "$APK"
           ! "$SDKBT/aapt" dump permissions "$APK" | grep -F android.permission.CAMERA
           echo "APK=$APK" >> "$GITHUB_ENV"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify Android 17 phone, tablet and signed upgrade
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: '37.0'
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          script: bash tests/emulator-release.sh
       - name: Merge verified release candidate into source
         if: github.ref_name != 'source'
         run: |

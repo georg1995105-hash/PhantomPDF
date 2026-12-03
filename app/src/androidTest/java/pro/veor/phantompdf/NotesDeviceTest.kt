@@ -3,6 +3,9 @@ package pro.veor.phantompdf
 import android.content.Context
 import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.core.app.ActivityScenario
+import kotlinx.coroutines.runBlocking
+import com.infomaniak.lib.pdfview.PDFView
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -37,6 +40,73 @@ class NotesDeviceTest {
                 assertEquals(before, reopened.notes.size)
                 assertTrue(runCatching { NoteBackup.decode("{\"format\":\"phantom-notes\",\"version\":1,\"notes\":[{}]}") }.isFailure)
             } finally { NotesStore(context).delete(id) }
+        }
+    }
+
+    @Test fun exportPdfProducesReadableMultiplePages() {
+        val file = java.io.File.createTempFile("note-test-", ".pdf", context.cacheDir)
+        try {
+            writeNotePdf(file, (1..220).joinToString("\n") { "Строка $it — Phantom PDF" })
+            val descriptor = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
+                assertTrue(renderer.pageCount > 1)
+                renderer.openPage(0).use { page ->
+                    val bitmap = android.graphics.Bitmap.createBitmap(page.width, page.height, android.graphics.Bitmap.Config.ARGB_8888)
+                    try {
+                        page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        assertTrue(bitmap.width > 0)
+                    } finally { bitmap.recycle() }
+                }
+            }
+        } finally { file.delete() }
+    }
+
+    @Test fun pdfInternalLinkNavigatesToDestination() {
+        val temp = java.io.File(context.cacheDir, "internal-link.pdf")
+        instrumentation.context.assets.open("internal-link.pdf").use { input -> temp.outputStream().use { input.copyTo(it) } }
+        lateinit var store: Store
+        instrumentation.runOnMainSync { store = Store(context) }
+        val doc = runBlocking { store.import(android.net.Uri.fromFile(temp)) }.copy(name = "internal-link.pdf")
+        instrumentation.runOnMainSync { store.upsert(doc) }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                val target = device.wait(Until.findObject(By.text("internal-link.pdf")), 12000)
+                assertNotNull(target)
+                target.click()
+                fun findPdf(view: android.view.View): PDFView? {
+                    if (view is PDFView) return view
+                    if (view is android.view.ViewGroup) {
+                        for (i in 0 until view.childCount) findPdf(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                fun waitPdfPage(expected: Int): Boolean {
+                    repeat(40) {
+                        var found = false
+                        activity.onActivity { a ->
+                            val pdf = findPdf(a.window.decorView)
+                            found = pdf != null && !pdf.isRecycled && pdf.pageCount == 2 && pdf.currentPage == expected
+                        }
+                        if (found) return true
+                        Thread.sleep(250)
+                    }
+                    return false
+                }
+                assertTrue("PDF did not load", waitPdfPage(0))
+                Thread.sleep(700)
+                var x = 0; var y = 0
+                activity.onActivity { a ->
+                    val pdf = checkNotNull(findPdf(a.window.decorView))
+                    val location = IntArray(2); pdf.getLocationOnScreen(location)
+                    x = location[0] + pdf.width / 2
+                    y = location[1] + pdf.height / 2
+                }
+                device.click(x, y)
+                assertTrue("Internal PDF link did not navigate", waitPdfPage(1))
+            }
+        } finally {
+            instrumentation.runOnMainSync { Store(context).documents.firstOrNull { it.id == doc.id }?.let { Store(context).remove(it) } }
+            temp.delete()
         }
     }
 

@@ -281,6 +281,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     var notesOpen by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val notes = remember { NotesStore(context.applicationContext) }
+    UpdateControls(showTrigger = false)
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     fun open(uris: List<Uri>) {

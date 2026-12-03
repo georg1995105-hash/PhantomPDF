@@ -31,6 +31,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -134,10 +138,15 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (NoteJson.looksLikeJson(note.text)) {
                             Text("{} JSON", color = colors.primary, style = MaterialTheme.typography.labelMedium)
-                            Text(note.text, Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(colors.background).padding(10.dp),
+                            val preview = remember(note.text, colors) { jsonPreview(note.text, colors.background.luminance() < .45f) }
+                            Text(preview, Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(colors.background).padding(10.dp),
                                 fontFamily = FontFamily.Monospace, maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                        } else Text(note.text, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
-                            color = if (android.util.Patterns.WEB_URL.matcher(note.text.trim()).matches()) colors.primary else colors.onSurface)
+                        } else {
+                            val isLink = android.util.Patterns.WEB_URL.matcher(note.text.trim()).matches()
+                            Text(note.text, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
+                                color = if (isLink) colors.primary else colors.onSurface,
+                                textDecoration = if (isLink) TextDecoration.Underline else TextDecoration.None)
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(dateLabel(note.modified), Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                             if (note.pinned) Icon(painterResource(R.drawable.ic_pin_filled), "Закреплено", Modifier.size(15.dp), tint = colors.primary)
@@ -193,12 +202,16 @@ private fun NoteEditor(store: NotesStore, initial: Note, onBack: () -> Unit) {
     }
     fun edit(value: String) {
         if (text == value) return
-        text = value
+        // A complete JSON paste into an empty note is presented as structured code immediately.
+        text = if (text.isBlank() && value.length > 1 && NoteJson.looksLikeJson(value)) NoteJson.format(value) ?: value else value
         modified = maxOf(System.currentTimeMillis(), initial.created)
         persist()
     }
     fun finish() {
-        if (persist()) { keyboard?.hide(); onBack() }
+        if (text.isBlank() && store.notes.any { it.id == initial.id }) {
+            keyboard?.hide()
+            deleting = true
+        } else if (persist()) { keyboard?.hide(); onBack() }
     }
     BackHandler { finish() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
@@ -287,4 +300,24 @@ private fun MenuRow(label: String, symbol: String, danger: Boolean = false, acti
         Text(symbol, Modifier.width(38.dp), color = if (danger) colors.error else colors.primary, style = MaterialTheme.typography.titleLarge)
         Text(label, color = if (danger) colors.error else colors.onSurface)
     }
+}
+
+private fun jsonPreview(value: String, dark: Boolean) = buildAnnotatedString {
+    val preview = value.take(600)
+    val tokenPattern = Regex(""""(?:\\.|[^"\\])*"|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b""")
+    var previous = 0
+    tokenPattern.findAll(preview).forEach { match ->
+        append(preview.substring(previous, match.range.first))
+        val token = match.value
+        val color = when {
+            token.startsWith('"') && preview.substring(match.range.last + 1).trimStart().startsWith(':') -> if (dark) Color(0xFF91BAF1) else Color(0xFF215A9A)
+            token.startsWith('"') -> if (dark) Color(0xFFA9D18E) else Color(0xFF366B27)
+            token in setOf("true", "false", "null") -> if (dark) Color(0xFFD5A5EE) else Color(0xFF8540A7)
+            else -> if (dark) Color(0xFFF2B77C) else Color(0xFF9B4E0B)
+        }
+        withStyle(SpanStyle(color = color)) { append(token) }
+        previous = match.range.last + 1
+    }
+    append(preview.substring(previous))
+    if (value.length > preview.length) append("…")
 }
