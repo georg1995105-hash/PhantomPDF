@@ -50,11 +50,25 @@ class StoreScreenshotDeviceTest {
                 samples.forEach { value -> val note=Note(text=value); notes.save(note); noteIds+=note.id }
             }
             fun click(text:String) {
-                val node=device.wait(Until.findObject(By.text(text)),12000)
-                assertNotNull("Missing screen element: $text",node)
-                node.click()
-                device.waitForIdle()
-                Thread.sleep(600)
+                val deadline=android.os.SystemClock.elapsedRealtime()+15000
+                while (android.os.SystemClock.elapsedRealtime()<deadline) {
+                    device.waitForIdle()
+                    try {
+                        val node=device.findObject(By.text(text))
+                        if (node!=null) {
+                            val bounds=node.visibleBounds
+                            if (!bounds.isEmpty && device.click(bounds.centerX(),bounds.centerY())) {
+                                device.waitForIdle()
+                                Thread.sleep(600)
+                                return
+                            }
+                        }
+                    } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                        // Compose may replace the accessibility node during navigation.
+                    }
+                    Thread.sleep(200)
+                }
+                fail("Missing or unstable screen element: $text")
             }
             fun capture(name:String) {
                 device.waitForIdle()
