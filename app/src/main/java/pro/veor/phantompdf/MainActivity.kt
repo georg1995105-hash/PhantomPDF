@@ -148,7 +148,37 @@ class Store(private val context: Context) {
         prefs.edit().putString("docs",a.toString()).apply()
     }
     fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
-    fun remove(d: Document) { thumbnails.remove(d.id); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("horizontal:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d).delete() }
+    private val pendingRemovalKey="pendingLibraryRemoval"
+    init {
+        // Recover confirmed removals if Android killed the process during Undo.
+        val pending=prefs.getStringSet(pendingRemovalKey,emptySet()).orEmpty().toSet()
+        if(pending.isNotEmpty())finishRemoval(pending,undo=false)
+    }
+    fun stageRemoval(ids:Collection<String>):Boolean {
+        val pending=prefs.getStringSet(pendingRemovalKey,emptySet()).orEmpty().toSet()
+        return prefs.edit().putStringSet(pendingRemovalKey,pending+ids).commit()
+    }
+    fun finishRemoval(ids:Collection<String>,undo:Boolean) {
+        if(!undo)removeAll(ids)
+        val pending=prefs.getStringSet(pendingRemovalKey,emptySet()).orEmpty().toSet()
+        prefs.edit().putStringSet(pendingRemovalKey,pending-ids.toSet()).commit()
+    }
+    fun remove(d: Document) { removeAll(listOf(d.id)) }
+    fun removeAll(ids:Collection<String>) {
+        val targets=documents.filter { it.id in ids }
+        if(targets.isEmpty())return
+        val removed=targets.map{it.id}.toSet()
+        val editor=prefs.edit()
+        targets.forEach { d ->
+            thumbnails.remove(d.id)
+            listOf("highlights","zoom","offset","horizontal","night","rotation").forEach { editor.remove("$it:${d.id}") }
+            file(d).delete()
+        }
+        favorites=favorites-removed
+        editor.putStringSet("favorites",favorites).apply()
+        documents=documents.filterNot { it.id in removed }
+        save()
+    }
     suspend fun import(uri: Uri, password: String? = null): Document = withContext(Dispatchers.IO) {
         val rawName = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Документ.pdf"
         val mime=context.contentResolver.getType(uri)
@@ -462,20 +492,40 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null, onNotes: () -> Unit = {}, onScan: () -> Unit = {}, onTools: () -> Unit = {}) {
     var settings by rememberSaveable { mutableStateOf(false) }
-    var delete by remember { mutableStateOf<Document?>(null) }
+    var delete by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var marked by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
     val deleteScope=rememberCoroutineScope()
     val snackbar=remember { SnackbarHostState() }
     val hidden=remember { mutableStateListOf<String>() }
-    fun confirmDelete(document:Document) {
-        if(document.id in hidden)return
-        hidden.add(document.id)
+    fun exitSelection() { selecting=false;marked=arrayListOf() }
+    fun toggleMark(id:String) {
+        marked=ArrayList(if(id in marked) marked.filterNot{it==id} else marked+id)
+    }
+    fun confirmDelete(ids:List<String>) {
+        val targets=store.documents.filter { it.id in ids && it.id !in hidden }.map { it.id }
+        if(targets.isEmpty())return
+        if(!store.stageRemoval(targets)) {
+            deleteScope.launch { snackbar.showSnackbar("Не удалось удалить документы. Повторите попытку.") }
+            return
+        }
+        hidden.addAll(targets)
+        exitSelection()
         deleteScope.launch {
+            var undo=false
             try {
-                val result=snackbar.showSnackbar("Документ удалён из списка","Отменить",duration=SnackbarDuration.Long)
-                if(result==SnackbarResult.Dismissed)store.documents.firstOrNull{it.id==document.id}?.let(store::remove)
-            } finally {hidden.remove(document.id)}
+                undo=snackbar.showSnackbar(
+                    if(targets.size==1) "Документ удалён из списка" else "Удалено документов: ${targets.size}",
+                    "Отменить",duration=SnackbarDuration.Long
+                )==SnackbarResult.ActionPerformed
+            } finally {
+                // A confirmed deletion must survive leaving the library or recreation.
+                store.finishRemoval(targets,undo)
+                hidden.removeAll(targets.toSet())
+            }
         }
     }
     var filter by rememberSaveable { mutableStateOf("") }
@@ -487,7 +537,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
         filter=""
         searchOpen=false
     }
-    BackHandler(enabled=searchOpen&&!settings) { closeSearch() }
+    BackHandler(enabled=(searchOpen||selecting)&&!settings) { if(selecting)exitSelection() else closeSearch() }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
     var formatFilter by rememberSaveable { mutableStateOf("all") }
     var folderFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -499,9 +549,23 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
     var rename by remember { mutableStateOf<Document?>(null) }
     val context = LocalContext.current
     if(settings) { SettingsScreen(store,{settings=false}); return }
+    val folders=store.documents.map { it.folder }.filter { it.isNotBlank() }.distinct().sorted()
+    val formats=store.documents.map { it.format }.distinct().sorted()
+    val filtered = store.documents.filter { it.id !in hidden && it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) && (formatFilter=="all" || formatFilter !in formats || it.format==formatFilter) && (folderFilter==null || (folderFilter!="" && folderFilter !in folders) || it.folder==folderFilter) }
+    val items = when(sort) { "Имя" -> filtered.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }; "Размер" -> filtered.sortedByDescending { store.file(it).length() }; else -> filtered.sortedByDescending { it.opened } }
+    LaunchedEffect(items.map{it.id}) {
+        val visibleIds=items.map{it.id}.toSet()
+        if(marked.any{it !in visibleIds})marked=ArrayList(marked.filter{it in visibleIds})
+    }
     Column(Modifier.widthIn(max=720.dp).fillMaxWidth().fillMaxHeight().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(searchOpen) {
+            if(selecting) {
+                IconButton(onClick=::exitSelection) { Icon(Icons.Default.Close,"Отменить выбор") }
+                Text("Выбрано: ${marked.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,maxLines=1)
+                TextButton(onClick={
+                    marked=if(items.isNotEmpty()&&items.all{it.id in marked}) arrayListOf() else ArrayList(items.map{it.id})
+                },enabled=items.isNotEmpty()) { Text(if(items.isNotEmpty()&&items.all{it.id in marked}) "Снять все" else "Выбрать все") }
+            } else if(searchOpen) {
                 Icon(Icons.Default.Search,null,tint=MaterialTheme.colorScheme.primary)
                 TextField(
                     value=filter,onValueChange={filter=it},
@@ -524,13 +588,14 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
             }
         }
+        if(!selecting) {
         Text("Документы",Modifier.padding(top=8.dp,bottom=2.dp),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Text(if(onlyFavorites) "Избранное" else "Недавние (${store.documents.count{it.id !in hidden}})",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+            TextButton(onClick={keyboard?.hide();selecting=true},enabled=items.isNotEmpty()) { Text("Выбрать") }
             Box { TextButton(onClick={sortMenu=true}) { Text(sort) }; DropdownMenu(sortMenu,{sortMenu=false}) { listOf("Дата","Имя","Размер").forEach { option -> DropdownMenuItem(text={Text(option)},onClick={sort=option;sortMenu=false}) } } }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(!onlyFavorites,{onlyFavorites=false},{Text("Все документы")}); FilterChip(onlyFavorites,{onlyFavorites=true},{Text("Избранное")}) }
-        val folders=store.documents.map { it.folder }.filter { it.isNotBlank() }.distinct().sorted()
         if(folders.isNotEmpty()) Box {
             TextButton(onClick={folderMenu=true}) { Text(folderFilter?.ifBlank{"Без папки"}?:"Все папки") }
             DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}) {
@@ -539,25 +604,28 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 folders.forEach { folder -> DropdownMenuItem(text={Text(folder)},onClick={folderFilter=folder;folderMenu=false}) }
             }
         }
-        val formats=store.documents.map { it.format }.distinct().sorted()
         if(formats.size>1) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             FilterChip(formatFilter=="all",{formatFilter="all"},{Text("Все форматы")})
             formats.forEach { format -> FilterChip(formatFilter==format,{formatFilter=format},{Text(when(format){"IMAGE"->"Фото";"OFFICE"->"Office";else->format.uppercase()})}) }
         }
-        val filtered = store.documents.filter { it.id !in hidden && it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) && (formatFilter=="all" || formatFilter !in formats || it.format==formatFilter) && (folderFilter==null || (folderFilter!="" && folderFilter !in folders) || it.folder==folderFilter) }
-        val items = when(sort) { "Имя" -> filtered.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }; "Размер" -> filtered.sortedByDescending { store.file(it).length() }; else -> filtered.sortedByDescending { it.opened } }
+        }
         if(items.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
-            Text(if(store.documents.isEmpty()) "Откройте первый документ" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(store.documents.none{it.id !in hidden}) "Откройте первый документ" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
         } else LazyVerticalGrid(columns=GridCells.Adaptive(minSize=280.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=10.dp)) {
             items(items,key={it.id}) { d ->
-                Card(onClick={keyboard?.hide();onDocument(d)},modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=if(d.id==selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(12.dp)) {
+                Card(modifier=Modifier.fillMaxWidth().combinedClickable(
+                    onClick={keyboard?.hide();if(selecting)toggleMark(d.id) else onDocument(d)},
+                    onLongClick={keyboard?.hide();selecting=true;if(d.id !in marked)toggleMark(d.id)}
+                ),colors=CardDefaults.cardColors(containerColor=if(d.id in marked || d.id==selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(12.dp)) {
                     Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                        if(selecting) Checkbox(checked=d.id in marked,onCheckedChange=null,modifier=Modifier.padding(end=8.dp))
                         DocumentPreview(store, d)
                         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
                             Text(d.name,maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
                             Text((if(d.format=="pdf") "${d.total} стр. · " else d.name.substringAfterLast('.').uppercase()+" · ")+android.text.format.Formatter.formatFileSize(context,store.file(d).length()),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             if(d.format=="pdf") LinearProgressIndicator(progress={(d.page+1).toFloat()/d.total.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth().padding(top=8.dp).height(3.dp))
                         }
+                        if(!selecting) {
                         IconButton(onClick={shareDocument(context,store,d)},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.Share,"Поделиться документом",Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary) }
                         Box {
                             IconButton(onClick={menu=d.id},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert,"Действия") }
@@ -565,8 +633,9 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                                 DropdownMenuItem(text={Text("Переименовать")},onClick={menu=null;rename=d})
                                 DropdownMenuItem(text={Text("Переместить в папку")},onClick={menu=null;moveToFolder=d})
                                 DropdownMenuItem(text={Text(if(d.id in store.favorites) "Убрать из избранного" else "В избранное")},onClick={menu=null;store.toggleFavorite(d.id)})
-                                DropdownMenuItem(text={Text("Удалить из библиотеки")},onClick={menu=null;delete=d})
+                                DropdownMenuItem(text={Text("Удалить из библиотеки")},onClick={menu=null;delete=arrayListOf(d.id)})
                             }
+                        }
                         }
                     }
                 }
@@ -574,6 +643,12 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
         }
         SnackbarHost(snackbar)
         Spacer(Modifier.height(8.dp))
+        if(selecting) {
+            Button(onClick={delete=ArrayList(marked)},enabled=marked.isNotEmpty(),modifier=Modifier.fillMaxWidth().height(54.dp),
+                colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error,contentColor=MaterialTheme.colorScheme.onError)) {
+                Text("Удалить (${marked.size})")
+            }
+        } else {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button(onClick=onOpen,modifier=Modifier.weight(1f).height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть") }
             FilledTonalButton(onClick=onNotes,modifier=Modifier.height(54.dp),shape=RoundedCornerShape(14.dp),contentPadding=PaddingValues(horizontal=12.dp)) { Icon(painterResource(R.drawable.ic_notes),null,Modifier.size(20.dp)); Spacer(Modifier.width(6.dp)); Text("Заметки") }
@@ -581,6 +656,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
         Row(Modifier.fillMaxWidth().padding(top=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick=onScan,modifier=Modifier.weight(1f)) { Text("Сканер") }
             FilledTonalButton(onClick=onTools,modifier=Modifier.weight(1f)) { Text("PDF-инструменты") }
+        }
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -596,7 +672,13 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
           dismissButton={TextButton(onClick={moveToFolder=null}){Text("Отмена")}})
     }
     rename?.let { d -> RenameDocument(d,{rename=null},{name -> store.documents.firstOrNull{it.id==d.id}?.let{store.upsert(it.copy(name=name))};rename=null}) }
-    delete?.let { d -> AlertDialog(onDismissRequest={delete=null},title={Text("Удалить из приложения?")},text={Text("Локальная копия будет удалена. После подтверждения можно отменить действие.")},confirmButton={TextButton(onClick={delete=null;confirmDelete(d)}){Text("Удалить")}},dismissButton={TextButton(onClick={delete=null}){Text("Отмена")}}) }
+    if(delete.isNotEmpty()) AlertDialog(
+        onDismissRequest={delete=arrayListOf()},
+        title={Text(if(delete.size==1) "Удалить документ?" else "Удалить документы (${delete.size})?")},
+        text={Text("Копии в PDF Pro будут удалены. Исходные файлы вне приложения останутся на устройстве.")},
+        confirmButton={TextButton(onClick={val ids=delete.toList();delete=arrayListOf();confirmDelete(ids)}){Text("Удалить")}},
+        dismissButton={TextButton(onClick={delete=arrayListOf()}){Text("Отмена")}}
+    )
 }
 
 @Composable

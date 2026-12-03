@@ -34,7 +34,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/pdf-pro-direct-unsigned.apk"
           bash gradlew --console=plain --no-daemon -PrustoreBuild=true :app:assembleRelease
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -F "package: name='pro.veor.phantompdf' versionCode='14' versionName='3.0.1'"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -F "package: name='pro.veor.phantompdf' versionCode='15' versionName='3.0.2'"
           ! "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" | grep -E 'android.permission.(REQUEST_INSTALL_PACKAGES|INTERNET)'
       - name: Sign and verify candidate (no production publication)
         env:
@@ -56,7 +56,7 @@ jobs:
           sdk=pathlib.Path(os.environ["sdk"])
           try:
               for channel, source in [("Direct", temp/"pdf-pro-direct-unsigned.apk"), ("RuStore", pathlib.Path("app/build/outputs/apk/release/app-release-unsigned.apk"))]:
-                  apk=temp/f"PDF-Pro-3.0.1-{channel}.apk"
+                  apk=temp/f"PDF-Pro-3.0.2-{channel}.apk"
                   subprocess.run([str(sdk/"zipalign"),"-P","16","-f","4",str(source),str(aligned)],check=True)
                   subprocess.run([str(sdk/"apksigner"),"sign","--ks",str(key),"--ks-key-alias",b["alias"],"--ks-pass","env:PDF_KS_PASSWORD","--key-pass","env:PDF_KS_PASSWORD","--out",str(apk),str(aligned)],env=env,check=True)
                   pathlib.Path(str(apk)+".idsig").unlink(missing_ok=True)
@@ -65,19 +65,19 @@ jobs:
               aligned.unlink(missing_ok=True)
           PYCODE
           for channel in Direct RuStore; do
-            apk="$RUNNER_TEMP/PDF-Pro-3.0.1-$channel.apk"
+            apk="$RUNNER_TEMP/PDF-Pro-3.0.2-$channel.apk"
             "$sdk/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/pdf-pro-signature-$channel.txt"
             grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521' "$RUNNER_TEMP/pdf-pro-signature-$channel.txt"
             "$sdk/zipalign" -c -P 16 4 "$apk"
-            (cd "$RUNNER_TEMP" && sha256sum "PDF-Pro-3.0.1-$channel.apk" > "PDF-Pro-3.0.1-$channel.sha256")
+            (cd "$RUNNER_TEMP" && sha256sum "PDF-Pro-3.0.2-$channel.apk" > "PDF-Pro-3.0.2-$channel.sha256")
           done
-          direct="$RUNNER_TEMP/PDF-Pro-3.0.1-Direct.apk"
+          direct="$RUNNER_TEMP/PDF-Pro-3.0.2-Direct.apk"
           direct_size=$(stat -c %s "$direct")
           echo "Direct APK size: $direct_size bytes"
           test "$direct_size" -lt 58766987
           "$sdk/aapt" dump permissions "$direct" | grep -F android.permission.REQUEST_INSTALL_PACKAGES
-          echo "APK=$RUNNER_TEMP/PDF-Pro-3.0.1-Direct.apk" >> "$GITHUB_ENV"
-          echo "RUSTORE_CANDIDATE=$RUNNER_TEMP/PDF-Pro-3.0.1-RuStore.apk" >> "$GITHUB_ENV"
+          echo "APK=$RUNNER_TEMP/PDF-Pro-3.0.2-Direct.apk" >> "$GITHUB_ENV"
+          echo "RUSTORE_CANDIDATE=$RUNNER_TEMP/PDF-Pro-3.0.2-RuStore.apk" >> "$GITHUB_ENV"
       - name: Enable KVM for Android 17
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -85,26 +85,26 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Android 17 phone, tablet and signed upgrade
         env:
-          VERSION: "3.0.1"
-          VERSION_CODE: "14"
+          VERSION: "3.0.2"
+          VERSION_CODE: "15"
           CAPTURE_STORE_SCREENSHOTS: "1"
         run: bash tests/start-android17.sh
       - name: Archive verified direct candidate
         uses: actions/upload-artifact@v4
         with:
-          name: PDF-Pro-3.0.1-Direct
+          name: PDF-Pro-3.0.2-Direct
           path: |
-            ${{ runner.temp }}/PDF-Pro-3.0.1-Direct.apk
-            ${{ runner.temp }}/PDF-Pro-3.0.1-Direct.sha256
+            ${{ runner.temp }}/PDF-Pro-3.0.2-Direct.apk
+            ${{ runner.temp }}/PDF-Pro-3.0.2-Direct.sha256
           if-no-files-found: error
           retention-days: 14
       - name: Archive verified RuStore candidate
         uses: actions/upload-artifact@v4
         with:
-          name: PDF-Pro-3.0.1-RuStore
+          name: PDF-Pro-3.0.2-RuStore
           path: |
-            ${{ runner.temp }}/PDF-Pro-3.0.1-RuStore.apk
-            ${{ runner.temp }}/PDF-Pro-3.0.1-RuStore.sha256
+            ${{ runner.temp }}/PDF-Pro-3.0.2-RuStore.apk
+            ${{ runner.temp }}/PDF-Pro-3.0.2-RuStore.sha256
             ${{ runner.temp }}/store-screenshots/
           if-no-files-found: error
           retention-days: 14

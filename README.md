@@ -1,4 +1,4 @@
-# PDF Pro — 3.0.1
+# PDF Pro — 3.0.2
 
 Автономное приложение для документов на Kotlin 2.2.20 и Jetpack Compose Material 3.
 Независимый пакет: `pro.veor.phantompdf`.
