@@ -9,5 +9,5 @@ dependencyResolutionManagement {
         maven(url = "https://jitpack.io")
     }
 }
-rootProject.name = "PhantomPDF"
+rootProject.name = "PDF-Pro"
 include(":app")

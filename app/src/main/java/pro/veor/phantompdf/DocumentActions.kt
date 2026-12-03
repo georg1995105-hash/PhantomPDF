@@ -16,22 +16,27 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.*
 import java.io.File
 
-fun sharePdf(context: Context, store: Store, doc: Document) {
-    val uri = FileProvider.getUriForFile(context, context.packageName + ".updates", store.file(doc.id),doc.name.replace('/','_').replace('\\','_'))
+fun shareDocument(context: Context, store: Store, doc: Document) {
+    try {
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".updates", store.file(doc),doc.name.replace('/','_').replace('\\','_'))
     val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "application/pdf"
+        type = if(doc.format=="pdf") "application/pdf" else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(doc.name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    try {context.startActivity(Intent.createChooser(intent, "Поделиться PDF"))} catch(e:Exception){Toast.makeText(context,"Не удалось отправить PDF",Toast.LENGTH_SHORT).show()}
+    context.startActivity(Intent.createChooser(intent, "Поделиться документом"))
+    } catch(e:Exception){Toast.makeText(context,"Не удалось отправить документ",Toast.LENGTH_SHORT).show()}
 }
+
+fun sharePdf(context: Context, store: Store, doc: Document) = shareDocument(context,store,doc)
 
 @Composable
 fun RenameDocument(doc: Document, dismiss: () -> Unit, save: (String) -> Unit) {
-    var name by remember { mutableStateOf(doc.name.removeSuffix(".pdf").removeSuffix(".PDF")) }
+    val suffix=doc.name.substringAfterLast('.',"").let { if(it.isBlank()) "" else ".$it" }
+    var name by remember { mutableStateOf(doc.name.removeSuffix(suffix)) }
     AlertDialog(onDismissRequest=dismiss,title={Text("Переименовать")},text={
         OutlinedTextField(name,{name=it},singleLine=true,label={Text("Имя документа")})
-    }, confirmButton={TextButton(enabled=name.isNotBlank() && name.length <= 180,onClick={save(name.trim().removeSuffix(".pdf")+".pdf")}){Text("Сохранить")}},
+    }, confirmButton={TextButton(enabled=name.isNotBlank() && name.length <= 180,onClick={save(name.trim().removeSuffix(suffix)+suffix)}){Text("Сохранить")}},
         dismissButton={TextButton(onClick=dismiss){Text("Отмена")}})
 }
 

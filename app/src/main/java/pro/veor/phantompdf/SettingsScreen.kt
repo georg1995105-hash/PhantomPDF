@@ -1,5 +1,9 @@
 package pro.veor.phantompdf
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -43,11 +47,27 @@ fun SettingsScreen(store:Store,onBack:()->Unit) {
         Card(shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 Text("Обновления приложения",style=MaterialTheme.typography.titleMedium)
-                UpdateControls()
+                if (!BuildConfig.RUSTORE_BUILD) {
+                    UpdateControls()
+                } else {
+                    Text("Обновления предоставляет RuStore",style=MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick={
+                        val page="apps.rustore.ru/app/${context.packageName}"
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("rustore://$page")))
+                        } catch (_: Exception) {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.rustore.ru/catalog/app/${context.packageName}")))
+                            } catch (_: Exception) {
+                                Toast.makeText(context,"Не удалось открыть RuStore",Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }) { Text("Проверить в RuStore") }
+                }
                 HorizontalDivider(Modifier.padding(vertical=12.dp))
                 TextButton(onClick={about=true}){Text("О приложении")}
             }
         }
     }
-    if(about) AlertDialog(onDismissRequest={about=false},title={Text("Phantom PDF")},text={Text("Версия ${Updates(context).installedName}\nОфлайн-чтение PDF и локальная обработка документов.")},confirmButton={TextButton(onClick={about=false}){Text("Закрыть")}})
+    if(about) AlertDialog(onDismissRequest={about=false},title={Text("PDF Pro")},text={Text("Версия ${Updates(context).installedName}\nОфлайн-чтение PDF и локальная обработка документов.")},confirmButton={TextButton(onClick={about=false}){Text("Закрыть")}})
 }

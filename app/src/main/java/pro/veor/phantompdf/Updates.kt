@@ -5,16 +5,21 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
@@ -34,9 +39,6 @@ class Updates(private val context: Context) {
     private val installed = packageInfo(context.packageName)
     val installedName = installed.versionName ?: "1.0"
     val installedCode = installed.versionCodeCompat()
-    private val prefs = context.getSharedPreferences("updates",Context.MODE_PRIVATE)
-    fun shouldAutoCheck(): Boolean = System.currentTimeMillis()-prefs.getLong("last_auto",0L)>12*60*60*1000L
-    fun markAutoCheck() { prefs.edit().putLong("last_auto",System.currentTimeMillis()).apply() }
 
     @Suppress("DEPRECATION")
     private fun packageInfo(packageName: String): android.content.pm.PackageInfo = when {
@@ -151,14 +153,29 @@ class Updates(private val context: Context) {
     }
 }
 
+// Settings sends a request to the single app-level update dialog, avoiding competing dialogs.
+internal class UpdateRequests {
+    var generation by mutableIntStateOf(0)
+        private set
+    fun request() { generation++ }
+}
+internal val LocalUpdateRequests = staticCompositionLocalOf<UpdateRequests?> { null }
+
 @Composable
-fun UpdateControls(showTrigger: Boolean = true) {
+fun UpdateControls(showTrigger: Boolean = true, automaticPromptAllowed: Boolean = true) {
+    val requests = LocalUpdateRequests.current
+    if (showTrigger && requests != null) {
+        OutlinedButton(onClick = requests::request) { Text("Проверить обновления") }
+        return
+    }
     val context=LocalContext.current
     val updater=remember { Updates(context) }
     val scope=rememberCoroutineScope()
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val policy=remember { AutoUpdatePolicy() }
     var available by remember { mutableStateOf<UpdateInfo?>(null) }
     var status by remember { mutableStateOf("") }
-    var dialog by remember { mutableStateOf(false) }
+    var dialog by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(-1f) }
     var downloaded by remember { mutableStateOf<File?>(null) }
@@ -167,7 +184,7 @@ fun UpdateControls(showTrigger: Boolean = true) {
         if (apk != null && apk.isFile && updater.canInstall()) {
             try { updater.install(apk); status = "Подтвердите установку в Android" }
             catch (_: Exception) { status = "Не удалось запустить установку" }
-        } else status = "Для обновления разрешите установку из Phantom PDF"
+        } else status = "Для обновления разрешите установку из PDF Pro"
     }
     fun beginInstall(file: File) {
         try {
@@ -175,7 +192,7 @@ fun UpdateControls(showTrigger: Boolean = true) {
                 updater.install(file)
                 status = "Подтвердите установку в Android"
             } else {
-                status = "Разрешите установку из Phantom PDF"
+                status = "Разрешите установку из PDF Pro"
                 permission.launch(updater.permissionIntent())
             }
         } catch (_: Exception) {
@@ -185,13 +202,15 @@ fun UpdateControls(showTrigger: Boolean = true) {
 
     fun checkNow(automatic: Boolean = false) {
         if(busy)return
+        policy.recordAttempt(SystemClock.elapsedRealtime())
         busy=true;progress=-1f;status="Проверяем обновления…"
         scope.launch {
             try {
-                available=updater.check()
-                updater.markAutoCheck()
-                status=if(available==null) "У вас последняя версия" else "Доступна версия ${available?.name}"
-                if (automatic && available != null) dialog = true
+                val result=updater.check()
+                if (available?.code != result?.code) downloaded=null
+                available=result
+                status=if(result==null) "У вас последняя версия" else "Доступна версия ${result.name}"
+                if (!automatic) policy.recordOffer(result?.code)
             } catch(e: CancellationException){throw e}
             catch(e:Exception){status="Не удалось проверить обновления. Повторите позже."}
             finally {busy=false}
@@ -199,8 +218,28 @@ fun UpdateControls(showTrigger: Boolean = true) {
     }
 
     if (!showTrigger) {
-        LaunchedEffect(Unit) {
-            if(updater.shouldAutoCheck()) checkNow(automatic = true)
+        // A cold start always checks; a foreground session is checked periodically.
+        // Monotonic, in-memory throttling avoids stale 12-hour suppression after dismissal,
+        // rotation, a failed network request, or an app restart.
+        LaunchedEffect(lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                if (policy.shouldCheck(SystemClock.elapsedRealtime())) checkNow(automatic = true)
+                while (isActive) {
+                    delay(AutoUpdatePolicy.POLL_INTERVAL_MS)
+                    if (policy.shouldCheck(SystemClock.elapsedRealtime())) checkNow(automatic = true)
+                }
+            }
+        }
+        // Do not interrupt a document, scanner or note draft. The pending version remains
+        // available and is announced when the user returns to the library.
+        LaunchedEffect(automaticPromptAllowed, available?.code) {
+            if (automaticPromptAllowed && policy.recordOffer(available?.code)) dialog=true
+        }
+        LaunchedEffect(requests?.generation) {
+            if ((requests?.generation ?: 0)>0) {
+                dialog=true
+                checkNow()
+            }
         }
     } else {
         if(available!=null) Button(onClick={dialog=true}) { Text("Обновить") }
@@ -209,7 +248,7 @@ fun UpdateControls(showTrigger: Boolean = true) {
 
     if(dialog) AlertDialog(
         onDismissRequest={if(!busy)dialog=false},
-        title={Text("Обновления Phantom PDF")},
+        title={Text("Обновления PDF Pro")},
         text={
             Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text("Установлено: ${updater.installedName}",style=MaterialTheme.typography.bodyMedium)

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' blob: data:; font-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<title>PDF Pro · Office</title>
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+  <div id="status" role="status">Открываем документ…</div>
+  <div id="warning" role="alert" hidden>Некоторые части документа не удалось показать.</div>
+  <div id="controls" hidden>
+    <button id="minus" type="button" aria-label="Уменьшить масштаб">−</button>
+    <button id="fit" type="button">По ширине</button>
+    <button id="plus" type="button" aria-label="Увеличить масштаб">+</button>
+  </div>
+  <main id="viewer" aria-label="Просмотр документа"></main>
+  <script src="fallback.js"></script>
+  <script type="module" src="viewer.js"></script>
+</body>
+</html>
