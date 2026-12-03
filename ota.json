@@ -1,8 +1,8 @@
 {
-  "versionCode": 11,
-  "versionName": "2.1.1",
-  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-2.1.1.apk",
-  "sha256": "130765075b72e8fea347ce2aad542e410293ebb1a8b78ec669ed3036eb81165b",
-  "size": 25330710,
-  "notes": "Восстановлено выделение текста в PDF долгим нажатием и перетаскиванием, включая движение вниз по строкам. Копирование в буфер обмена без OCR. Дизайн читалки и заметки сохранены."
+  "versionCode": 12,
+  "versionName": "2.1.2",
+  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-2.1.2.apk",
+  "sha256": "1ab745ba865e7c7fcd37bd92302f9a026bfff3c8a065cbe7b2b9ad1798a6aaf7",
+  "size": 25363478,
+  "notes": "Клавиатура открывается сразу при создании заметки. В заметки можно отправлять текст, фото, видео и любые файлы через системное меню «Поделиться», прикреплять файлы из файлового менеджера и делиться ими. Локальное хранение и резервное копирование вложений. Выделение PDF из 2.1.1 сохранено."
 }
