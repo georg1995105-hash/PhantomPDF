@@ -1,8 +1,8 @@
 {
-  "versionCode": 10,
-  "versionName": "2.1.0",
-  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-2.1.0.apk",
-  "sha256": "903044a09e7d4c2ed780e6068c7d9fdac2f7e8b0f2d8c8e1ffccef2168c21179",
+  "versionCode": 11,
+  "versionName": "2.1.1",
+  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-2.1.1.apk",
+  "sha256": "130765075b72e8fea347ce2aad542e410293ebb1a8b78ec669ed3036eb81165b",
   "size": 25330710,
-  "notes": "Локальные заметки с автосохранением, закреплением и поиском. JSON-редактор, резервные копии и системная отправка TXT/PDF/JSON. Камера и OCR удалены. Внутренние ссылки PDF, восстановление позиции чтения и упрощённая установка OTA."
+  "notes": "Восстановлено выделение текста в PDF долгим нажатием и перетаскиванием, включая движение вниз по строкам. Копирование в буфер обмена без OCR. Дизайн читалки и заметки сохранены."
 }
