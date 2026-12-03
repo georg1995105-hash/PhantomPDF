@@ -575,7 +575,20 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                         .fitEachPage(true)
                         .pageSeparatorSpacing(0)
                         .zoom(1f,2f,5f)
-                        .enableTextSelection(false)
+                        .enableTextSelection(true)
+                        .selectionPopupEnabled(true)
+                        .selectionPopupText("Копировать")
+                        .selectionHandleColor(lerp(colors.primary, colors.onPrimary, .25f).toArgb())
+                        .selectionHighlightColor(colors.primary.copy(alpha=.40f).toArgb())
+                        .selectionPopupBackgroundColor(colors.surfaceContainerHigh.toArgb())
+                        .selectionPopupTextColor(colors.onSurface.toArgb())
+                        .onSelectionChange { active -> if(active) toolbar=false }
+                        .onSelectionAction { selected ->
+                            if(selected.isNotBlank()) {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("Текст из PDF", selected))
+                            }
+                        }
                         .onRender { _ ->
                             // onLoad runs before PDFView jumps to its default page.
                             // Restore only after the first native tile has been rendered.

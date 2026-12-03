@@ -43,7 +43,11 @@ internal class ReaderGestureHost(context: Context) : FrameLayout(context) {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {ui.removeCallbacks(checkZoom);onInteraction();tracker.start(event.x,event.y)}
-            MotionEvent.ACTION_MOVE -> tracker.move(event.x,event.y,event.pointerCount)?.let(onScrollDirection)
+            MotionEvent.ACTION_MOVE -> {
+                // A continuous long-press-and-drag belongs to PDFView selection, not the toolbar.
+                if(pdf.hasTextSelection()) tracker.cancel()
+                else tracker.move(event.x,event.y,event.pointerCount)?.let(onScrollDirection)
+            }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> tracker.cancel()
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {tracker.cancel();refreshZoomWhenIdle()}
         }
