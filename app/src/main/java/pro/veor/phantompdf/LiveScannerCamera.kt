@@ -45,6 +45,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.*
 
 private data class CameraQuality(val corners:List<BoundaryPoint>?,val message:String,val eligible:Boolean=corners!=null)
@@ -140,10 +141,13 @@ internal fun LiveScannerCamera(
     var camera by remember{mutableStateOf<Camera?>(null)}
     var capture by remember{mutableStateOf<ImageCapture?>(null)}
     var analyserReady by remember{mutableStateOf(false)}
-    val active=remember{AtomicBoolean(true)}
+    val active=remember{AtomicBoolean(false)}
+    val activeSession=remember { AtomicReference<Any?>(null) }
     fun takePhoto(){
         val capturer=capture?:return
+        val token=activeSession.get()?:return
         if(!active.get()||!captured.compareAndSet(false,true))return
+        fun currentSession()=active.get()&&activeSession.get()===token
         busy=true;status="Сохраняем снимок…"
         val dir=File(context.cacheDir,"scanner").apply{mkdirs()}
         val file=File(dir,UUID.randomUUID().toString()+".jpg")
@@ -151,26 +155,34 @@ internal fun LiveScannerCamera(
             capturer.targetRotation=previewView.display?.rotation?:Surface.ROTATION_0
             capturer.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),main,object:ImageCapture.OnImageSavedCallback{
             override fun onImageSaved(outputFileResults:ImageCapture.OutputFileResults){
-                if(active.get()&&file.length()>0)onCapturedCurrent(file)
+                if(!currentSession()){file.delete();return}
+                if(file.length()>0)onCapturedCurrent(file)
                 else {
                     file.delete();captured.set(false)
-                    if(active.get()){onAutoChangeCurrent(false);busy=false;status="Не удалось сохранить снимок"}
+                    onAutoChangeCurrent(false);busy=false;status="Не удалось сохранить снимок"
                 }
             }
             override fun onError(exception:ImageCaptureException){
-                file.delete();captured.set(false)
-                if(active.get()){onAutoChangeCurrent(false);busy=false;status="Не удалось сделать снимок. Попробуйте ещё раз."}
+                file.delete()
+                if(currentSession()){captured.set(false);onAutoChangeCurrent(false);busy=false;status="Не удалось сделать снимок. Попробуйте ещё раз."}
             }
         })
         }catch(_:Exception){
-            file.delete();captured.set(false);onAutoChangeCurrent(false);busy=false;status="Не удалось сделать снимок. Попробуйте ещё раз."
+            file.delete()
+            if(currentSession()){captured.set(false);onAutoChangeCurrent(false);busy=false;status="Не удалось сделать снимок. Попробуйте ещё раз."}
         }
     }
     val currentTakePhoto by rememberUpdatedState(::takePhoto)
     BackHandler { if(!busy){active.set(false);onBackCurrent()} }
     DisposableEffect(lifecycle,previewView,previewSize){
         if(previewSize.width<=0 || previewSize.height<=0)return@DisposableEffect onDispose{}
+        val token=Any()
+        activeSession.set(token)
         active.set(true)
+        captured.set(false)
+        busy=false
+        failed=false
+        torch=false
         val sessionAlive=AtomicBoolean(true)
         outline=emptyList()
         outlineReady=false
@@ -180,6 +192,8 @@ internal fun LiveScannerCamera(
         status="Подключаем камеру…"
         val executor=Executors.newSingleThreadExecutor()
         val future=runCatching{ProcessCameraProvider.getInstance(context)}.getOrElse{
+            sessionAlive.set(false)
+            if(activeSession.compareAndSet(token,null))active.set(false)
             failed=true;status="Не удалось открыть камеру";executor.shutdownNow();return@DisposableEffect onDispose{}
         }
         var provider:ProcessCameraProvider?=null
@@ -187,7 +201,7 @@ internal fun LiveScannerCamera(
         var preview:Preview?=null
         var imageCapture:ImageCapture?=null
         future.addListener({
-            if(sessionAlive.get()&&active.get())try{
+            if(sessionAlive.get()&&active.get()&&activeSession.get()===token)try{
                 val instance=future.get();provider=instance
                 val rotation=previewView.display?.rotation?:Surface.ROTATION_0
                 // The shared FOV makes analysis and PreviewView coordinates correspond.
@@ -210,7 +224,7 @@ internal fun LiveScannerCamera(
                 analyzer.setAnalyzer(executor){image->
                     try{
                         val time=SystemClock.elapsedRealtime()
-                        if(!sessionAlive.get()||!active.get()||captured.get()||time-lastCheck<220)return@setAnalyzer
+                        if(!sessionAlive.get()||!active.get()||activeSession.get()!==token||captured.get()||time-lastCheck<220)return@setAnalyzer
                         lastCheck=time
                         val quality=inspectFrame(image)
                         val points=quality.corners?.takeIf { quality.eligible }
@@ -227,25 +241,34 @@ internal fun LiveScannerCamera(
                             listOf(it.x*(image.cropRect.width()-1),it.y*(image.cropRect.height()-1))
                         }?.toFloatArray()
                         main.execute{
-                            if(sessionAlive.get()&&active.get()&&!captured.get()){
+                            if(sessionAlive.get()&&active.get()&&activeSession.get()===token&&!captured.get()){
                                 val target=runCatching{previewView.outputTransform}.getOrNull()
                                 val mapped=if(imageTransform!=null&&framePoints!=null&&target!=null)
                                     runCatching {
                                         CoordinateTransform(imageTransform,target).mapPoints(framePoints)
                                         framePoints.toList().chunked(2).map { Offset(it[0],it[1]) }
-                                            .takeIf { q -> q.size==4 && q.all{it.x.isFinite()&&it.y.isFinite()} }
+                                            .takeIf { q ->
+                                                q.size==4 && q.all{it.x.isFinite()&&it.y.isFinite()&&
+                                                    it.x in 0f..previewView.width.toFloat()&&it.y in 0f..previewView.height.toFloat()} &&
+                                                    abs(q.indices.sumOf { i ->
+                                                        val a=q[i];val b=q[(i+1)%4]
+                                                        (a.x*b.y-a.y*b.x).toDouble()
+                                                    })/2 > previewView.width.toDouble()*previewView.height*.01
+                                            }
                                     }.getOrNull() else null
                                 outline=mapped.orEmpty()
-                                outlineReady=ready
-                                status=if(ready)"Документ готов к съёмке" else quality.message
-                                // A missing preview transform must not disable a valid
-                                // stable detection. Analysis and capture share the same FOV.
-                                if(ready&&autoCurrent)currentTakePhoto()
+                                outlineReady=ready&&mapped!=null
+                                status=when{
+                                    ready&&mapped!=null -> "Документ готов к съёмке"
+                                    ready -> "Границы найдены. Сделайте снимок вручную."
+                                    else -> quality.message
+                                }
+                                if(ready&&mapped!=null&&autoCurrent)currentTakePhoto()
                             }
                         }
                     }catch(_:Exception){
                         baseline=null;stableSince=0;stableFrames=0
-                        main.execute{if(sessionAlive.get()&&active.get()&&!captured.get()){
+                        main.execute{if(sessionAlive.get()&&active.get()&&activeSession.get()===token&&!captured.get()){
                             outline=emptyList();outlineReady=false
                             status="Совместите документ с кадром или снимите вручную"
                         }}
@@ -282,7 +305,7 @@ internal fun LiveScannerCamera(
         },main)
         onDispose{
             sessionAlive.set(false)
-            active.set(false)
+            if(activeSession.compareAndSet(token,null))active.set(false)
             previewView.setOnTouchListener(null)
             analysis?.clearAnalyzer()
             val cases=listOfNotNull(preview,imageCapture,analysis)

@@ -94,9 +94,20 @@ class StoreScreenshotDeviceTest {
                 click("Сканер")
                 assertTrue("Gallery must be available without opening a second screen",
                     device.wait(Until.hasObject(By.text("Из галереи")),12000))
-                if(context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY))
+                if(context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) {
                     assertTrue("Scanner must open directly in camera mode",
                         device.wait(Until.hasObject(By.text("Сканирование")),12000))
+                    val galleryIntent=android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).setType("image/*")
+                        .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                    if(galleryIntent.resolveActivity(context.packageManager)!=null){
+                        click("Из галереи")
+                        assertTrue("Gallery must open",device.wait(Until.gone(By.text("Сканирование")),12000))
+                        device.pressBack()
+                        assertTrue("Cancelling gallery must return to camera mode",
+                            device.wait(Until.hasObject(By.text("Сканирование")),12000))
+                        assertTrue(device.wait(Until.hasObject(By.text("Из галереи")),12000))
+                    }
+                }
                 capture("04-scanner")
                 device.pressBack()
                 click("Заметки")

@@ -243,6 +243,7 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
         mutableStateOf(hasCamera && ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)
     }
     var autoCapture by rememberSaveable { mutableStateOf(true) }
+    var galleryFromCamera by rememberSaveable { mutableStateOf(false) }
     var pendingName by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingFile= { pendingName?.let { File(scanCache(context),it) } }
     var image by remember { mutableStateOf<Bitmap?>(null) }
@@ -262,7 +263,7 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
                         runCatching {
                             val bitmap=decodeScan(file,600)
                             try {
-                                val corners=estimateCorners(bitmap)
+                                val corners=estimateCorners(bitmap)?:estimateCorners(bitmap,420)
                                 ScanPage(file,corners?:fullCorners,autoMissing=corners==null)
                             }finally{bitmap.recycle()}
                         }.getOrElse { file.delete();null }
@@ -299,7 +300,13 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
         }
     }
     val gallery=rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        if(uris.isNotEmpty()){
+        val returnToCamera=galleryFromCamera
+        galleryFromCamera=false
+        if(uris.isEmpty()){
+            if(returnToCamera&&hasCamera&&ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){
+                liveCamera=true
+            }
+        }else{
             busy=true
             scope.launch {
                 val created=mutableListOf<File>()
@@ -323,6 +330,17 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
                     if(result.isNotEmpty()) add(result) else busy=false
                 }catch(e:CancellationException){created.forEach{it.delete()};throw e}catch(_:Exception){created.forEach{it.delete()};busy=false;error="Не удалось импортировать изображения"}
             }
+        }
+    }
+    fun openGallery(fromCamera:Boolean){
+        galleryFromCamera=fromCamera
+        if(fromCamera)liveCamera=false
+        try{gallery.launch("image/*")}
+        catch(_:Exception){
+            galleryFromCamera=false
+            // Keep the draft fallback visible if the picker cannot launch; the
+            // prior camera session was already disarmed by its gallery button.
+            error="Галерея недоступна."
         }
     }
     fun export(uri:Uri?,mime:String){
@@ -388,7 +406,7 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
             pageCount=pages.size,
             onBack={liveCamera=false;if(pages.isEmpty())onBack()},
             onSystemCamera={liveCamera=false;systemCamera()},
-            onGallery={liveCamera=false;gallery.launch("image/*")},
+            onGallery={openGallery(true)},
             onCaptured={file->
                 liveCamera=false
                 add(listOf(file))
@@ -406,7 +424,7 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
             Button(enabled=!busy&&pages.size<50&&hasCamera,onClick=::openCamera,modifier=Modifier.weight(1f)){
                 Text(if(pages.isEmpty())"Камера" else "Добавить страницу")
             }
-            FilledTonalButton(enabled=!busy&&pages.size<50,onClick={gallery.launch("image/*")},modifier=Modifier.weight(1f)){Text("Из галереи")}
+            FilledTonalButton(enabled=!busy&&pages.size<50,onClick={openGallery(false)},modifier=Modifier.weight(1f)){Text("Из галереи")}
         }
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(page==null){
