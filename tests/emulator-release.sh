@@ -14,6 +14,22 @@ install_checked() {
 }
 install_checked app/build/outputs/apk/debug/app-debug.apk
 install_checked app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+if [[ "${SCREENSHOTS_ONLY:-0}" == 1 ]]; then
+  adb shell wm size 1080x1920
+  adb shell wm density 360
+  adb shell am force-stop pro.veor.phantompdf
+  timeout 240 adb shell am instrument -w -r -e class pro.veor.phantompdf.StoreScreenshotDeviceTest -e storeScreenshots true pro.veor.phantompdf.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/store-screenshots.log" 2>&1
+  cat "$RUNNER_TEMP/store-screenshots.log"
+  grep -E 'OK \(1 test\)' "$RUNNER_TEMP/store-screenshots.log"
+  mkdir -p "$RUNNER_TEMP/store-screenshots"
+  adb pull /sdcard/Android/data/pro.veor.phantompdf/files/store-screenshots/. "$RUNNER_TEMP/store-screenshots/"
+  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' | wc -l)" -eq 5
+  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' -exec sha256sum {} + | cut -d' ' -f1 | sort -u | wc -l)" -eq 5
+  adb shell wm size reset
+  adb shell wm density reset
+  echo "PASS: 5 distinct, rendered RuStore screenshots"
+  exit 0
+fi
 run_tests() {
   local log="$RUNNER_TEMP/device-$1.log"
   timeout 300 adb shell am instrument -w -r pro.veor.phantompdf.test/androidx.test.runner.AndroidJUnitRunner > "$log" 2>&1 || { tail -100 "$log"; return 1; }
@@ -28,19 +44,6 @@ adb shell am force-stop pro.veor.phantompdf
 run_tests tablet
 adb shell wm size reset
 adb shell wm density reset
-if [[ "${CAPTURE_STORE_SCREENSHOTS:-0}" == 1 ]]; then
-  adb shell wm size 1080x1920
-  adb shell wm density 360
-  adb shell am force-stop pro.veor.phantompdf
-  timeout 240 adb shell am instrument -w -r -e class pro.veor.phantompdf.StoreScreenshotDeviceTest -e storeScreenshots true pro.veor.phantompdf.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/store-screenshots.log" 2>&1
-  cat "$RUNNER_TEMP/store-screenshots.log"
-  grep -E 'OK \(1 test\)' "$RUNNER_TEMP/store-screenshots.log"
-  mkdir -p "$RUNNER_TEMP/store-screenshots"
-  adb pull /sdcard/Android/data/pro.veor.phantompdf/files/store-screenshots/. "$RUNNER_TEMP/store-screenshots/"
-  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' | wc -l)" -ge 3
-  adb shell wm size reset
-  adb shell wm density reset
-fi
 if [[ "${SKIP_SIGNED_UPGRADE:-0}" == 1 ]]; then
   echo "PASS: Android 17 phone and tablet instrumentation"
   exit 0

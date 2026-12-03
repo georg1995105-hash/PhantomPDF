@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 SDK="${ANDROID_HOME:?Android SDK missing}"
-IMAGE='system-images;android-37.0;aosp_atd;x86_64'
+IMAGE="${ANDROID_TEST_IMAGE:-system-images;android-37.0;aosp_atd;x86_64}"
 SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
 if [ ! -x "$SDKMANAGER" ]; then
   SDKMANAGER=$(find "$SDK/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
@@ -27,7 +27,9 @@ sed -i '/^disk.dataPartition.size=/d' "$CONFIG"
 printf '\ndisk.dataPartition.size=8192M\n' >> "$CONFIG"
 "$SDK/emulator/emulator" -list-avds | grep -Fx phantom37
 adb start-server
-"$SDK/emulator/emulator" -avd phantom37 -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -camera-front none -no-metrics -memory 3072 -cores 2 -partition-size 8192 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+CAMERA=none
+if [[ "${SCREENSHOTS_ONLY:-0}" == 1 ]]; then CAMERA=virtualscene; fi
+"$SDK/emulator/emulator" -avd phantom37 -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back "$CAMERA" -camera-front none -no-metrics -memory 3072 -cores 2 -partition-size 8192 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 EMU_PID=$!
 cleanup() {
   RESULT=$?

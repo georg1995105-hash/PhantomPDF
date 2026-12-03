@@ -34,7 +34,7 @@ class StoreScreenshotDeviceTest {
         instrumentation.runOnMainSync {
             store=Store(context)
             notes=NotesStore(context)
-            store.setThemeMode("navy")
+            store.setThemeMode("light")
         }
         val docs=mutableListOf<Document>()
         val noteIds=mutableListOf<String>()
@@ -79,7 +79,18 @@ class StoreScreenshotDeviceTest {
             }
             fun capture(name:String) {
                 device.waitForIdle()
-                assertTrue("Screenshot failed: $name", device.takeScreenshot(File(output,name+".png")))
+                // ATD images can report successful capture of a completely black frame.
+                // Reject blank or nearly uniform frames before they can reach the catalog.
+                val file=File(output,name+".png")
+                Thread.sleep(700)
+                assertTrue("Screenshot failed: $name", device.takeScreenshot(file))
+                val bitmap=checkNotNull(android.graphics.BitmapFactory.decodeFile(file.absolutePath))
+                try {
+                    val colors=mutableSetOf<Int>()
+                    for(y in 0 until bitmap.height step 11)
+                        for(x in 0 until bitmap.width step 11) colors+=bitmap.getPixel(x,y)
+                    assertTrue("Blank or uniform screenshot: $name (${colors.size} sampled colors)",colors.size>=24)
+                } finally { bitmap.recycle() }
             }
             ActivityScenario.launch(MainActivity::class.java).use {
                 assertTrue(device.wait(Until.hasObject(By.text("План проекта.pdf")),12000))
