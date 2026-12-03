@@ -167,7 +167,7 @@ fun UpdateControls(showTrigger: Boolean = true) {
         if (apk != null && apk.isFile && updater.canInstall()) {
             try { updater.install(apk); status = "Подтвердите установку в Android" }
             catch (_: Exception) { status = "Не удалось запустить установку" }
-        } else status = "Для обновления разрешите установку из Phantom PDF"
+        } else status = "Для обновления разрешите установку из PDF Pro"
     }
     fun beginInstall(file: File) {
         try {
@@ -175,7 +175,7 @@ fun UpdateControls(showTrigger: Boolean = true) {
                 updater.install(file)
                 status = "Подтвердите установку в Android"
             } else {
-                status = "Разрешите установку из Phantom PDF"
+                status = "Разрешите установку из PDF Pro"
                 permission.launch(updater.permissionIntent())
             }
         } catch (_: Exception) {
@@ -209,7 +209,7 @@ fun UpdateControls(showTrigger: Boolean = true) {
 
     if(dialog) AlertDialog(
         onDismissRequest={if(!busy)dialog=false},
-        title={Text("Обновления Phantom PDF")},
+        title={Text("Обновления PDF Pro")},
         text={
             Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text("Установлено: ${updater.installedName}",style=MaterialTheme.typography.bodyMedium)

@@ -1,0 +1,404 @@
+package pro.veor.phantompdf
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfDocument
+import android.media.ExifInterface
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import kotlin.math.*
+
+private enum class ScanFilter(val label: String) { ORIGINAL("Оригинал"), COLOR("Документ"), GRAY("Ч/Б") }
+private data class ScanPoint(val x: Float, val y: Float)
+private val fullCorners = listOf(ScanPoint(0f,0f),ScanPoint(1f,0f),ScanPoint(1f,1f),ScanPoint(0f,1f))
+private data class ScanPage(val file: File, val points: List<ScanPoint>, val filter: ScanFilter = ScanFilter.COLOR, val rotation: Int = 0)
+
+private fun scanCache(context: Context) = File(context.cacheDir,"scanner").apply { mkdirs() }
+private fun Context.activity(): Activity? = when(this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.activity()
+    else -> null
+}
+private fun pageSaver(context:Context) = listSaver<SnapshotStateList<ScanPage>,String>(
+    save={list -> list.map{page ->
+        (listOf(page.file.name,page.filter.name,page.rotation.toString()) +
+            page.points.flatMap{listOf(it.x.toString(),it.y.toString())}).joinToString("|")
+    }},
+    restore={entries ->
+        mutableStateListOf<ScanPage>().apply {
+            // Resolve only safe basenames in the private scanner directory.
+            entries.forEach { entry ->
+                runCatching {
+                    val fields=entry.split("|")
+                    require(fields.size==11 && UUID.fromString(fields[0].substringBeforeLast('.')).toString()==fields[0].substringBeforeLast('.'))
+                    val corners=(0..3).map { ScanPoint(fields[3+it*2].toFloat(),fields[4+it*2].toFloat()) }
+                    require(validCorners(corners))
+                    val file=File(scanCache(context),fields[0]);if(file.isFile) add(ScanPage(file,corners,ScanFilter.valueOf(fields[1]),fields[2].toInt()))
+                }
+            }
+        }
+    }
+)
+
+
+private fun decodeScan(file: File, max: Int): Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds=true }
+    BitmapFactory.decodeFile(file.path,bounds)
+    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Неизвестный формат изображения" }
+    var sample=1
+    while(maxOf(bounds.outWidth,bounds.outHeight)/sample > max*2) sample*=2
+    val bitmap=BitmapFactory.decodeFile(file.path,BitmapFactory.Options().apply { inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888 })
+        ?: error("Не удалось открыть изображение")
+    val orientation=runCatching { ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION,1) }.getOrDefault(1)
+    val matrix=Matrix().apply {
+        when(orientation) {
+            2 -> setScale(-1f,1f)
+            3 -> setRotate(180f)
+            4 -> setScale(1f,-1f)
+            5 -> { setRotate(90f);postScale(-1f,1f) }
+            6 -> setRotate(90f)
+            7 -> { setRotate(-90f);postScale(-1f,1f) }
+            8 -> setRotate(-90f)
+        }
+    }
+    val oriented=Bitmap.createBitmap(bitmap,0,0,bitmap.width,bitmap.height,matrix,true)
+    if(oriented !== bitmap) bitmap.recycle()
+    val ratio=min(1f,max.toFloat()/maxOf(oriented.width,oriented.height))
+    if(ratio>=1f) return oriented
+    val scaled=Bitmap.createScaledBitmap(oriented,max(1,(oriented.width*ratio).toInt()),max(1,(oriented.height*ratio).toInt()),true)
+    if(scaled !== oriented) oriented.recycle()
+    return scaled
+}
+
+// Conservative bright-region estimate. A full-image crop is safer when contrast is weak.
+private fun estimateCorners(bitmap: Bitmap): List<ScanPoint> {
+    val small=Bitmap.createScaledBitmap(bitmap,160,160,true)
+    val p=IntArray(160*160);small.getPixels(p,0,160,0,0,160,160)
+    if(small!==bitmap) small.recycle()
+    fun lum(v:Int)=(AndroidColor.red(v)*30+AndroidColor.green(v)*59+AndroidColor.blue(v)*11)/100
+    val border=(0 until 160 step 4).flatMap { i -> listOf(lum(p[i]),lum(p[159*160+i]),lum(p[i*160]),lum(p[i*160+159])) }.sorted()
+    val outer=border[border.size/2]
+    val central=(32 until 128 step 4).flatMap { y -> (32 until 128 step 4).map { x -> lum(p[y*160+x]) } }.sorted()
+    val inner=central[central.size/2]
+    if(inner-outer<24) return fullCorners
+    val threshold=(inner+outer)/2
+    val points=ArrayList<ScanPoint>()
+    for(y in 5..154) for(x in 5..154) {
+        if(lum(p[y*160+x])>threshold && lum(p[(y-2)*160+x])>threshold && lum(p[(y+2)*160+x])>threshold &&
+            lum(p[y*160+x-2])>threshold && lum(p[y*160+x+2])>threshold) points.add(ScanPoint(x/159f,y/159f))
+    }
+    if(points.size<160*160/5) return fullCorners
+    val q=listOf(points.minByOrNull{it.x+it.y}!!,points.maxByOrNull{it.x-it.y}!!,points.maxByOrNull{it.x+it.y}!!,points.minByOrNull{it.x-it.y}!!)
+    return if(validCorners(q)) q else fullCorners
+}
+private fun validCorners(q:List<ScanPoint>):Boolean {
+    if(q.size!=4) return false
+    return (0..3).all { i ->
+        val a=q[i];val b=q[(i+1)%4];val c=q[(i+2)%4]
+        ((b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x)) > .006f
+    }
+}
+private fun correctedScan(page: ScanPage, max: Int): Bitmap {
+    val source=decodeScan(page.file,max)
+    try {
+        val q=page.points.map { ScanPoint(it.x*source.width,it.y*source.height) }
+        fun dist(a:ScanPoint,b:ScanPoint)=hypot((a.x-b.x).toDouble(),(a.y-b.y).toDouble()).toFloat()
+        var w=max(dist(q[0],q[1]),dist(q[2],q[3])).coerceAtLeast(1f)
+        var h=max(dist(q[0],q[3]),dist(q[1],q[2])).coerceAtLeast(1f)
+        val scale=min(1f,max/maxOf(w,h));w*=scale;h*=scale
+        val dst=Bitmap.createBitmap(w.roundToInt().coerceAtLeast(1),h.roundToInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
+        val matrix=Matrix()
+        check(matrix.setPolyToPoly(q.flatMap { listOf(it.x,it.y) }.toFloatArray(),0,floatArrayOf(0f,0f,w,0f,w,h,0f,h),0,4))
+        AndroidCanvas(dst).apply { drawColor(AndroidColor.WHITE);drawBitmap(source,matrix,Paint(Paint.FILTER_BITMAP_FLAG)) }
+        if(page.filter!=ScanFilter.ORIGINAL) {
+            val width=dst.width;val height=dst.height
+            val pixels=IntArray(width*height);dst.getPixels(pixels,0,width,0,0,width,height)
+            // Estimate local illumination on a coarse grid to reduce shadows.
+            val cols=32;val rows=32
+            val background=FloatArray(cols*rows)
+            for(gy in 0 until rows) for(gx in 0 until cols) {
+                val sx=gx*width/cols;val sy=gy*height/rows
+                val ex=((gx+1)*width/cols).coerceAtLeast(sx+1).coerceAtMost(width)
+                val ey=((gy+1)*height/rows).coerceAtLeast(sy+1).coerceAtMost(height)
+                var best=120
+                for(y in sy until ey step max(1,(ey-sy)/8)) for(x in sx until ex step max(1,(ex-sx)/8)){
+                    val c=pixels[y*width+x]
+                    best=max(best,(AndroidColor.red(c)*30+AndroidColor.green(c)*59+AndroidColor.blue(c)*11)/100)
+                }
+                background[gy*cols+gx]=best.toFloat()
+            }
+            val smooth=FloatArray(cols*rows) { i ->
+                val x=i%cols;val y=i/cols
+                var sum=0f;var n=0
+                for(j in max(0,y-1)..min(rows-1,y+1)) for(k in max(0,x-1)..min(cols-1,x+1)){sum+=background[j*cols+k];n++}
+                sum/n
+            }
+            for(y in 0 until height) for(x in 0 until width){
+                val i=y*width+x;val c=pixels[i]
+                val gx=(x.toFloat()/width*cols-.5f).coerceIn(0f,(cols-1).toFloat())
+                val gy=(y.toFloat()/height*rows-.5f).coerceIn(0f,(rows-1).toFloat())
+                val x0=gx.toInt();val y0=gy.toInt();val x1=min(cols-1,x0+1);val y1=min(rows-1,y0+1)
+                val a=gx-x0;val b=gy-y0
+                val light=(smooth[y0*cols+x0]*(1-a)+smooth[y0*cols+x1]*a)*(1-b)+(smooth[y1*cols+x0]*(1-a)+smooth[y1*cols+x1]*a)*b
+                val gain=(238f/light).coerceIn(.9f,1.8f)
+                fun adj(v:Int)=(v*gain).roundToInt().coerceIn(0,255)
+                val r=adj(AndroidColor.red(c));val g=adj(AndroidColor.green(c));val bl=adj(AndroidColor.blue(c))
+                pixels[i]=if(page.filter==ScanFilter.GRAY) {
+                    val v=(r*30+g*59+bl*11)/100
+                    AndroidColor.rgb(v,v,v)
+                } else AndroidColor.rgb(r,g,bl)
+            }
+            dst.setPixels(pixels,0,width,0,0,width,height)
+        }
+        if(page.rotation==0) return dst
+        val rotated=Bitmap.createBitmap(dst,0,0,dst.width,dst.height,Matrix().apply { setRotate(page.rotation.toFloat()) },true)
+        if(rotated!==dst) dst.recycle()
+        return rotated
+    } finally { source.recycle() }
+}
+
+@Composable
+fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
+    val context=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val pages=rememberSaveable(saver=pageSaver(context)) { mutableStateListOf<ScanPage>() }
+    var selected by rememberSaveable { mutableStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmExit by remember { mutableStateOf(false) }
+    var crop by rememberSaveable { mutableStateOf(true) }
+    var pendingName by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingFile= { pendingName?.let { File(scanCache(context),it) } }
+    var image by remember { mutableStateOf<Bitmap?>(null) }
+    var previewLoading by remember { mutableStateOf(false) }
+    var output by rememberSaveable { mutableStateOf("application/pdf") }
+    fun back(){ if(!busy){if(pages.isEmpty()) onBack() else confirmExit=true} }
+    BackHandler { back() }
+    DisposableEffect(Unit) { onDispose { if(context.activity()?.isChangingConfigurations!=true) { pages.forEach{it.file.delete()};pendingFile()?.delete() } } }
+    LaunchedEffect(pages.size){ selected=selected.coerceIn(0,pages.lastIndex.coerceAtLeast(0)) }
+    fun add(files:List<File>){
+        busy=true
+        scope.launch {
+            try {
+                val prepared=withContext(Dispatchers.IO){
+                    files.mapNotNull { file ->
+                        coroutineContext.ensureActive()
+                        runCatching { val bitmap=decodeScan(file,600);try { ScanPage(file,estimateCorners(bitmap)) }finally{bitmap.recycle()} }.getOrElse { file.delete();null }
+                    }
+                }
+                if(prepared.size!=files.size) error="Не удалось открыть часть изображений"
+                if(prepared.isNotEmpty()){selected=pages.size;pages.addAll(prepared);crop=true}
+            }catch(e:CancellationException){files.forEach{it.delete()};throw e}
+            finally{busy=false}
+        }
+    }
+    val camera=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val file=pendingFile();pendingName=null
+        if(file!=null){if(success && file.length()>0) add(listOf(file)) else file.delete()}
+    }
+    val gallery=rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if(uris.isNotEmpty()){
+            busy=true
+            scope.launch {
+                val created=mutableListOf<File>()
+                val remaining=(50-pages.size).coerceAtLeast(0)
+                try{
+                    val result=withContext(Dispatchers.IO){
+                        uris.take(remaining).mapNotNull { uri ->
+                            coroutineContext.ensureActive()
+                            val file=File(scanCache(context),UUID.randomUUID().toString()+".image")
+                            created.add(file)
+                            runCatching {
+                                context.contentResolver.openInputStream(uri)?.use{input->file.outputStream().use{out->
+                                    val buf=ByteArray(65536);var n:Long=0
+                                    while(true){coroutineContext.ensureActive();val count=input.read(buf);if(count<0)break;n+=count;require(n<=100L*1024*1024);out.write(buf,0,count)}
+                                }} ?: error("Файл недоступен")
+                                file
+                            }.getOrElse{file.delete();if(it is CancellationException) throw it;null}
+                        }
+                    }
+                    if(result.size!=uris.size) error="Не удалось импортировать все изображения"
+                    if(result.isNotEmpty()) add(result) else busy=false
+                }catch(e:CancellationException){created.forEach{it.delete()};throw e}catch(_:Exception){created.forEach{it.delete()};busy=false;error="Не удалось импортировать изображения"}
+            }
+        }
+    }
+    fun export(uri:Uri?,mime:String){
+        if(uri==null)return
+        val snapshot=pages.toList();val index=selected
+        busy=true
+        scope.launch {
+            try{
+                withContext(Dispatchers.IO){
+                    context.contentResolver.openOutputStream(uri,"w")?.use{stream->
+                        if(mime=="application/pdf"){
+                            val pdf=PdfDocument()
+                            try {
+                                snapshot.forEachIndexed { i,p ->
+                                    coroutineContext.ensureActive()
+                                    val bitmap=correctedScan(p,2200)
+                                    try{
+                                        val ratio=842f/max(bitmap.width,bitmap.height)
+                                        val width=(bitmap.width*ratio).roundToInt().coerceAtLeast(1)
+                                        val height=(bitmap.height*ratio).roundToInt().coerceAtLeast(1)
+                                        val page=pdf.startPage(PdfDocument.PageInfo.Builder(width,height,i+1).create())
+                                        page.canvas.drawBitmap(bitmap,null,android.graphics.Rect(0,0,width,height),Paint(Paint.FILTER_BITMAP_FLAG))
+                                        pdf.finishPage(page)
+                                    }finally{bitmap.recycle()}
+                                }
+                                pdf.writeTo(stream)
+                            } finally { pdf.close() }
+                        } else {
+                            val bitmap=correctedScan(snapshot[index],2200)
+                            try{check(bitmap.compress(if(mime=="image/png")Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,95,stream))}finally{bitmap.recycle()}
+                        }
+                    } ?: error("Не удалось создать файл")
+                }
+                if(mime=="application/pdf") onSaved(uri) else error="Изображение сохранено"
+            }catch(e:CancellationException){throw e}catch(e:Exception){error="Не удалось сохранить файл. Проверьте свободное место."}
+            finally{busy=false}
+        }
+    }
+    val savePdf=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { export(it,"application/pdf") }
+    val saveJpeg=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { export(it,"image/jpeg") }
+    val savePng=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { export(it,"image/png") }
+    val page=pages.getOrNull(selected)
+    DisposableEffect(image) { val old=image; onDispose { old?.recycle() } }
+    LaunchedEffect(page?.file,crop,if(crop)null else page){
+        image=null
+        previewLoading=page!=null
+        if(page!=null) {
+            var loaded:Bitmap?=null
+            try {
+                withContext(Dispatchers.IO) {
+                    loaded=runCatching {if(crop)decodeScan(page.file,1000) else correctedScan(page,1000)}.getOrNull()
+                }
+                image=loaded
+                loaded=null
+            } finally { loaded?.recycle() }
+            previewLoading=false
+        }
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Row(verticalAlignment=Alignment.CenterVertically){
+            TextButton(onClick=::back,enabled=!busy){Text("‹ Назад")}
+            Text("Сканер",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+            Text("${pages.size}/50")
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Button(enabled=!busy&&pages.size<50,onClick={
+                val f=File(scanCache(context),UUID.randomUUID().toString()+".jpg")
+                try{pendingName=f.name;camera.launch(FileProvider.getUriForFile(context,context.packageName+".updates",f))}
+                catch(_:Exception){pendingName=null;f.delete();error="Камера недоступна. Выберите фото из галереи."}
+            },modifier=Modifier.weight(1f)){Text("Камера")}
+            FilledTonalButton(enabled=!busy&&pages.size<50,onClick={gallery.launch("image/*")},modifier=Modifier.weight(1f)){Text("Из галереи")}
+        }
+        if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(page==null){
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text("Сфотографируйте документ или выберите изображения")}
+        }else{
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                FilterChip(crop,{crop=true},{Text("Границы")},enabled=!busy)
+                FilterChip(!crop,{crop=false},{Text("Результат")},enabled=!busy)
+                if(crop) TextButton(enabled=!busy,onClick={pages[selected]=page.copy(points=fullCorners)}){Text("Сброс")}
+            }
+            val bitmap=image
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                if(bitmap!=null){
+                    if(crop) CropPreview(bitmap,page.points,!busy){ q->pages[selected]=pages[selected].copy(points=q)}
+                    else Image(bitmap.asImageBitmap(),"Результат",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                }else if(previewLoading) CircularProgressIndicator() else Text("Предпросмотр недоступен")
+            }
+            if(crop) Text("Перетащите четыре угла по краям документа",style=MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                ScanFilter.entries.forEach{f->FilterChip(page.filter==f,{pages[selected]=page.copy(filter=f);crop=false},{Text(f.label)},enabled=!busy)}
+            }
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){itemsIndexed(pages){i,_->FilterChip(i==selected,{selected=i;crop=true},{Text("${i+1}")},enabled=!busy)}}
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                TextButton(enabled=!busy&&selected>0,onClick={val old=pages.removeAt(selected);selected--;pages.add(selected,old)}){Text("←")}
+                TextButton(enabled=!busy&&selected<pages.lastIndex,onClick={val old=pages.removeAt(selected);selected++;pages.add(selected,old)}){Text("→")}
+                TextButton(enabled=!busy,onClick={pages[selected]=page.copy(rotation=(page.rotation+90)%360);crop=false}){Text("Повернуть")}
+                TextButton(enabled=!busy,onClick={pages.removeAt(selected).file.delete();selected=selected.coerceAtMost((pages.size-1).coerceAtLeast(0))}){Text("Удалить")}
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                listOf("application/pdf" to "PDF","image/jpeg" to "JPEG","image/png" to "PNG").forEach{(mime,label)->FilterChip(output==mime,{output=mime},{Text(label)},enabled=!busy)}
+            }
+            Button(enabled=!busy,onClick={
+                val name="Скан_"+System.currentTimeMillis()
+                when(output){"image/jpeg"->saveJpeg.launch("$name.jpg");"image/png"->savePng.launch("$name.png");else->savePdf.launch("$name.pdf")}
+            },modifier=Modifier.fillMaxWidth()){Text(if(output=="application/pdf")"Сохранить PDF · ${pages.size} стр." else "Сохранить выбранную страницу")}
+        }
+    }
+    error?.let{message->AlertDialog(onDismissRequest={error=null},text={Text(message)},confirmButton={TextButton(onClick={error=null}){Text("ОК")}})}
+    if(confirmExit)AlertDialog(onDismissRequest={confirmExit=false},title={Text("Закрыть сканер?")},text={Text("Несохранённые страницы будут удалены.")},confirmButton={TextButton(onClick={confirmExit=false;onBack()}){Text("Закрыть")}},dismissButton={TextButton(onClick={confirmExit=false}){Text("Отмена")}})
+}
+
+@Composable
+private fun CropPreview(bitmap:Bitmap,points:List<ScanPoint>,enabled:Boolean,onChange:(List<ScanPoint>)->Unit){
+    val current by rememberUpdatedState(points)
+    val update by rememberUpdatedState(onChange)
+    BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+        val ratio=bitmap.width.toFloat()/bitmap.height
+        val w=min(maxWidth.value,maxHeight.value*ratio).dp
+        val h=w/ratio
+        Box(Modifier.size(w,h)){
+            Image(bitmap.asImageBitmap(),"Документ",Modifier.fillMaxSize(),contentScale=ContentScale.FillBounds)
+            Canvas(Modifier.fillMaxSize().pointerInput(enabled,bitmap){
+                if(enabled){
+                    var dragging=-1
+                    detectDragGestures(onDragStart={pos->
+                        dragging=current.indices.minByOrNull{ i-> val p=current[i];(Offset(p.x*size.width,p.y*size.height)-pos).getDistance()}?:-1
+                    },onDragEnd={dragging=-1},onDragCancel={dragging=-1}){change,delta->
+                        if(dragging>=0){
+                            change.consume()
+                            val p=current[dragging]
+                            val next=current.toMutableList().apply{set(dragging,ScanPoint((p.x+delta.x/size.width).coerceIn(0f,1f),(p.y+delta.y/size.height).coerceIn(0f,1f)))}
+                            if(validCorners(next))update(next)
+                        }
+                    }
+                }
+            }){
+                val corners=points.map{Offset(it.x*size.width,it.y*size.height)}
+                for(i in 0..3)drawLine(Color(0xff00c5ec),corners[i],corners[(i+1)%4],strokeWidth=3.dp.toPx())
+                corners.forEach{drawCircle(Color.Black,10.dp.toPx(),it);drawCircle(Color.White,7.dp.toPx(),it)}
+            }
+        }
+    }
+}

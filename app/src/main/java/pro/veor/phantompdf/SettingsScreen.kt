@@ -42,12 +42,14 @@ fun SettingsScreen(store:Store,onBack:()->Unit) {
         }
         Card(shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
-                Text("Обновления приложения",style=MaterialTheme.typography.titleMedium)
-                UpdateControls()
-                HorizontalDivider(Modifier.padding(vertical=12.dp))
+                if (!BuildConfig.RUSTORE_BUILD) {
+                    Text("Обновления приложения",style=MaterialTheme.typography.titleMedium)
+                    UpdateControls()
+                    HorizontalDivider(Modifier.padding(vertical=12.dp))
+                }
                 TextButton(onClick={about=true}){Text("О приложении")}
             }
         }
     }
-    if(about) AlertDialog(onDismissRequest={about=false},title={Text("Phantom PDF")},text={Text("Версия ${Updates(context).installedName}\nОфлайн-чтение PDF и локальная обработка документов.")},confirmButton={TextButton(onClick={about=false}){Text("Закрыть")}})
+    if(about) AlertDialog(onDismissRequest={about=false},title={Text("PDF Pro")},text={Text("Версия ${Updates(context).installedName}\nОфлайн-чтение PDF и локальная обработка документов.")},confirmButton={TextButton(onClick={about=false}){Text("Закрыть")}})
 }

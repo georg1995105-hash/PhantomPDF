@@ -77,7 +77,8 @@ import kotlin.math.roundToInt
 data class PdfHighlight(val page:Int,val color:Int,val left:Float,val top:Float,val right:Float,val bottom:Float)
 
 data class Document(val id: String, val name: String, val page: Int = 0, val total: Int = 0,
-                    val marks: Set<Int> = emptySet(), val opened: Long = System.currentTimeMillis())
+                    val marks: Set<Int> = emptySet(), val opened: Long = System.currentTimeMillis(),
+                    val format: String = "pdf")
 
 class Store(private val context: Context) {
     private val prefs = context.getSharedPreferences("pdf", Context.MODE_PRIVATE)
@@ -91,6 +92,7 @@ class Store(private val context: Context) {
     var theme by mutableStateOf((prefs.getString("theme","system") ?: "system").let { if(it == "dark") "navy" else it }); private set
     fun setThemeMode(value: String) { theme = value; prefs.edit().putString("theme",value).apply() }
     fun file(id: String) = File(dir, "$id.pdf")
+    fun file(doc: Document) = if(doc.format == "pdf") file(doc.id) else File(dir, "${doc.id}.document")
     private val thumbnails=object:android.util.LruCache<String,Bitmap>(4*1024*1024) {
         override fun sizeOf(key:String,value:Bitmap):Int=value.allocationByteCount
     }
@@ -136,19 +138,19 @@ class Store(private val context: Context) {
             val id=o.getString("id")
             require(id.matches(Regex("[a-f0-9]{64}")))
             Document(id,o.getString("name"),o.optInt("page").coerceAtLeast(0),o.optInt("total").coerceAtLeast(0),
-                (0 until m.length()).mapNotNull { j -> m.optInt(j,-1).takeIf {it>=0} }.toSet(),o.optLong("opened"))
-        }.getOrNull() }.filter { file(it.id).isFile }
+                (0 until m.length()).mapNotNull { j -> m.optInt(j,-1).takeIf {it>=0} }.toSet(),o.optLong("opened"),o.optString("format","pdf"))
+        }.getOrNull() }.filter { file(it).isFile }
     }.getOrDefault(emptyList())
     private fun save() {
         val a = JSONArray()
         documents.forEach { d -> a.put(JSONObject().put("id",d.id).put("name",d.name).put("page",d.page)
-            .put("total",d.total).put("marks",JSONArray(d.marks.sorted())).put("opened",d.opened)) }
+            .put("format",d.format).put("total",d.total).put("marks",JSONArray(d.marks.sorted())).put("opened",d.opened)) }
         prefs.edit().putString("docs",a.toString()).apply()
     }
     fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
-    fun remove(d: Document) { thumbnails.remove(d.id); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("horizontal:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
+    fun remove(d: Document) { thumbnails.remove(d.id); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("horizontal:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d).delete() }
     suspend fun import(uri: Uri): Document = withContext(Dispatchers.IO) {
-        val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: "Документ.pdf"
+        val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Документ.pdf"
         val tmp = File.createTempFile("import-", ".tmp", dir)
         try {
             val hash = MessageDigest.getInstance("SHA-256")
@@ -160,12 +162,15 @@ class Store(private val context: Context) {
             } ?: error("Не удалось открыть файл")
             val id = hash.digest().joinToString("") { "%02x".format(it) }
             val previous = withContext(Dispatchers.Main) { documents.firstOrNull { it.id == id } }
-            val target=file(id)
-            val count=if(previous!=null&&previous.total>0&&target.isFile) previous.total
-                else openRenderer(tmp).use { it.pageCount }
+            val mime=context.contentResolver.getType(uri)
+            val kind=OtherDocumentKind.detect(name,mime)
+            val format=previous?.format ?: kind?.name ?: "pdf"
+            val target=if(format=="pdf") file(id) else File(dir,"$id.document")
+            val count=if(previous!=null&&target.isFile) previous.total
+                else if(format=="pdf") openRenderer(tmp).use { it.pageCount } else 1
             require(count > 0) { "В документе нет страниц" }
             if (!target.exists()) check(tmp.renameTo(target)) { "Не удалось сохранить файл" }
-            (previous ?: Document(id,name,total=count)).copy(opened=System.currentTimeMillis())
+            (previous ?: Document(id,name,total=count,format=format)).copy(opened=System.currentTimeMillis())
         } finally { tmp.delete() }
     }
 }
@@ -287,9 +292,11 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     var current by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notesOpen by rememberSaveable { mutableStateOf(false) }
+    var scannerOpen by rememberSaveable { mutableStateOf(false) }
+    var toolsOpen by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val notes = remember { NotesStore(context.applicationContext) }
-    UpdateControls(showTrigger = false)
+    if(!BuildConfig.RUSTORE_BUILD) UpdateControls(showTrigger = false)
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     var sharedNoteId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -332,8 +339,8 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
                     } catch(e: CancellationException) { throw e }
                     catch(e: Exception) { failed++ }
                 }
-                first?.let { notesOpen=false; current=it.id }
-                if(failed>0) error=if(first==null) "Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем."
+                first?.let { notesOpen=false; scannerOpen=false; toolsOpen=false; current=it.id }
+                if(failed>0) error=if(first==null) "Не удалось открыть документ. Возможно, формат не поддерживается, файл повреждён или защищён паролем."
                     else "Не удалось открыть файлов: $failed. Остальные сохранены в библиотеке."
             } finally { busy=false }
         }
@@ -343,20 +350,26 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     val doc = store.documents.firstOrNull { it.id == current }
     var expanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(current) { expanded=false }
-    BackHandler(doc != null && !notesOpen) { if(expanded) expanded=false else current=null }
+    BackHandler(doc != null && !notesOpen && !scannerOpen && !toolsOpen) { if(expanded) expanded=false else current=null }
+    if(scannerOpen) { Box(Modifier.fillMaxSize().safeDrawingPadding()) { ScannerScreen(onBack={scannerOpen=false}, onSaved={uri -> scannerOpen=false; open(listOf(uri))}) }; return }
+    if(toolsOpen) { Box(Modifier.fillMaxSize().safeDrawingPadding()) { PdfToolsScreen(onBack={toolsOpen=false}) }; return }
     if(notesOpen) { NotesScreen(notes, onBack={notesOpen=false}, openId=sharedNoteId, onOpened={sharedNoteId=null}); return }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
-        val launchPicker = { picker.launch(arrayOf("application/pdf")); Unit }
+        val launchPicker = { picker.launch(arrayOf("application/pdf")+OtherDocumentKind.mimeTypes); Unit }
         val select: (Document)->Unit = { d -> store.upsert(d.copy(opened=System.currentTimeMillis())); current=d.id }
         val split = wide && !expanded
         Row(Modifier.fillMaxSize().safeDrawingPadding()) {
             if(split || doc == null) Box(if(split) Modifier.width(340.dp).fillMaxHeight() else Modifier.weight(1f), contentAlignment=Alignment.TopCenter) {
-                LibraryScreen(store,launchPicker,select,current,onNotes={notesOpen=true})
+                LibraryScreen(store,launchPicker,select,current,onNotes={notesOpen=true},onScan={scannerOpen=true},onTools={toolsOpen=true})
             }
             if(split) VerticalDivider()
             if(doc != null) Box(Modifier.weight(1f).fillMaxHeight()) {
-                key(doc.id,split) { Reader(store,doc,onBack={if(expanded) expanded=false else current=null},onError={error=it; current=null},onFullscreen={onFullscreen(false)},embedded=split,onExpand={expanded=!expanded}) }
+                key(doc.id,split) { if(doc.format!="pdf") {
+                    val kind=OtherDocumentKind.values().firstOrNull { it.name==doc.format }
+                    if(kind!=null) OtherDocumentScreen(store.file(doc),doc.name,kind,onBack={current=null})
+                    else Text("Формат не поддерживается")
+                } else Reader(store,doc,onBack={if(expanded) expanded=false else current=null},onError={error=it; current=null},onFullscreen={onFullscreen(false)},embedded=split,onExpand={expanded=!expanded}) }
             } else if(split) Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center) {
                 Text("Выберите документ",color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -369,7 +382,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
 }
 
 @Composable
-fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null, onNotes: () -> Unit = {}) {
+fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null, onNotes: () -> Unit = {}, onScan: () -> Unit = {}, onTools: () -> Unit = {}) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<Document?>(null) }
     val deleteScope=rememberCoroutineScope()
@@ -396,6 +409,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
     }
     BackHandler(enabled=searchOpen&&!settings) { closeSearch() }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
+    var formatFilter by rememberSaveable { mutableStateOf("all") }
     var menu by remember { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf("Дата") }
     var sortMenu by remember { mutableStateOf(false) }
@@ -422,7 +436,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 LaunchedEffect(Unit) { searchFocus.requestFocus();keyboard?.show() }
             } else {
                 Icon(painterResource(R.drawable.ic_pdf_outline),null,Modifier.size(30.dp),tint=MaterialTheme.colorScheme.primary)
-                Text("Phantom PDF",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text("PDF Pro",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                 IconButton(onClick={searchOpen=true}) { Icon(Icons.Default.Search,"Поиск документов") }
                 IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
             }
@@ -433,10 +447,15 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
             Box { TextButton(onClick={sortMenu=true}) { Text(sort) }; DropdownMenu(sortMenu,{sortMenu=false}) { listOf("Дата","Имя","Размер").forEach { option -> DropdownMenuItem(text={Text(option)},onClick={sort=option;sortMenu=false}) } } }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(!onlyFavorites,{onlyFavorites=false},{Text("Все документы")}); FilterChip(onlyFavorites,{onlyFavorites=true},{Text("Избранное")}) }
-        val filtered = store.documents.filter { it.id !in hidden && it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) }
-        val items = when(sort) { "Имя" -> filtered.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }; "Размер" -> filtered.sortedByDescending { store.file(it.id).length() }; else -> filtered.sortedByDescending { it.opened } }
+        val formats=store.documents.map { it.format }.distinct().sorted()
+        if(formats.size>1) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            FilterChip(formatFilter=="all",{formatFilter="all"},{Text("Все форматы")})
+            formats.forEach { format -> FilterChip(formatFilter==format,{formatFilter=format},{Text(if(format=="IMAGE") "Фото" else format.uppercase())}) }
+        }
+        val filtered = store.documents.filter { it.id !in hidden && it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) && (formatFilter=="all" || formatFilter !in formats || it.format==formatFilter) }
+        val items = when(sort) { "Имя" -> filtered.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }; "Размер" -> filtered.sortedByDescending { store.file(it).length() }; else -> filtered.sortedByDescending { it.opened } }
         if(items.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
-            Text(if(store.documents.isEmpty()) "Откройте первый PDF-файл" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(store.documents.isEmpty()) "Откройте первый документ" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
         } else LazyVerticalGrid(columns=GridCells.Adaptive(minSize=280.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=10.dp)) {
             items(items,key={it.id}) { d ->
                 Card(onClick={keyboard?.hide();onDocument(d)},modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=if(d.id==selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(12.dp)) {
@@ -444,10 +463,10 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                         DocumentPreview(store, d)
                         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
                             Text(d.name,maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
-                            Text("${d.total} стр. · ${android.text.format.Formatter.formatFileSize(context,store.file(d.id).length())}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            LinearProgressIndicator(progress={(d.page+1).toFloat()/d.total.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth().padding(top=8.dp).height(3.dp))
+                            Text((if(d.format=="pdf") "${d.total} стр. · " else d.name.substringAfterLast('.').uppercase()+" · ")+android.text.format.Formatter.formatFileSize(context,store.file(d).length()),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            if(d.format=="pdf") LinearProgressIndicator(progress={(d.page+1).toFloat()/d.total.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth().padding(top=8.dp).height(3.dp))
                         }
-                        IconButton(onClick={sharePdf(context,store,d)},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.Share,"Поделиться PDF",Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary) }
+                        IconButton(onClick={shareDocument(context,store,d)},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.Share,"Поделиться документом",Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary) }
                         Box {
                             IconButton(onClick={menu=d.id},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert,"Действия") }
                             DropdownMenu(expanded=menu==d.id,onDismissRequest={menu=null}) {
@@ -463,8 +482,12 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
         SnackbarHost(snackbar)
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            Button(onClick=onOpen,modifier=Modifier.weight(1f).height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть PDF") }
+            Button(onClick=onOpen,modifier=Modifier.weight(1f).height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть") }
             FilledTonalButton(onClick=onNotes,modifier=Modifier.height(54.dp),shape=RoundedCornerShape(14.dp),contentPadding=PaddingValues(horizontal=12.dp)) { Icon(painterResource(R.drawable.ic_notes),null,Modifier.size(20.dp)); Spacer(Modifier.width(6.dp)); Text("Заметки") }
+        }
+        Row(Modifier.fillMaxWidth().padding(top=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick=onScan,modifier=Modifier.weight(1f)) { Text("Сканер") }
+            FilledTonalButton(onClick=onTools,modifier=Modifier.weight(1f)) { Text("PDF-инструменты") }
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -475,12 +498,12 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
 @Composable
 fun DocumentPreview(store: Store, doc: Document) {
     val preview by produceState<Bitmap?>(initialValue=null, doc.id) {
-        value = store.preview(doc.id)
+        value = if(doc.format=="pdf") store.preview(doc.id) else null
     }
     Surface(color=MaterialTheme.colorScheme.primaryContainer, shape=RoundedCornerShape(8.dp), modifier=Modifier.size(width=48.dp,height=62.dp)) {
         Box(contentAlignment=Alignment.Center) {
             preview?.let { Image(it.asImageBitmap(), contentDescription="Первая страница", modifier=Modifier.fillMaxSize()) }
-                ?: Text("PDF",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.labelMedium)
+                ?: Text(if(doc.format=="pdf") "PDF" else doc.name.substringAfterLast('.').uppercase().take(6),fontWeight=FontWeight.Bold,style=MaterialTheme.typography.labelMedium)
         }
     }
 }

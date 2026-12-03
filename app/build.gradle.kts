@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val rustoreBuild = providers.gradleProperty("rustoreBuild").orNull == "true"
 android {
     namespace = "pro.veor.phantompdf"
     compileSdk = 36
@@ -11,8 +12,9 @@ android {
         applicationId = "pro.veor.phantompdf"
         minSdk = 23
         targetSdk = 36
-        versionCode = 12
-        versionName = "2.1.2"
+        versionCode = 13
+        versionName = "3.0.0"
+        buildConfigField("boolean", "RUSTORE_BUILD", rustoreBuild.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
@@ -22,7 +24,11 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
+    if (rustoreBuild) {
+        sourceSets.getByName("debug").manifest.srcFile("src/rustore/AndroidManifest.xml")
+        sourceSets.getByName("release").manifest.srcFile("src/rustore/AndroidManifest.xml")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -40,5 +46,6 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("com.infomaniak.pdfview:android-pdfview:3.2.18")
 }

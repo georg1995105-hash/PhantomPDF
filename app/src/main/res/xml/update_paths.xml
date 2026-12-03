@@ -3,4 +3,5 @@
     <cache-path name="note_shares" path="note-shares/"/>
     <files-path name="shared_documents" path="documents/"/>
     <files-path name="note_attachments" path="note-attachments/"/>
+    <cache-path name="scanner_capture" path="scanner/"/>
 </paths>
