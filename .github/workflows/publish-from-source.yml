@@ -105,13 +105,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Verify Android 17 phone, tablet and signed upgrade
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: '37.0'
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7
-          script: bash tests/emulator-release.sh
+        run: bash tests/start-android17.sh
       - name: Merge verified release candidate into source
         if: github.ref_name != 'source'
         run: |
