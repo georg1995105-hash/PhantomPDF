@@ -45,6 +45,27 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+      - name: Determine whether this version is already published
+        run: |
+          set -euo pipefail
+          git fetch origin main source
+          git show origin/main:ota.json > "$RUNNER_TEMP/previous-ota.json"
+          python3 - <<'PYCODE'
+          import json, os
+          from pathlib import Path
+          m=json.load(open(Path(os.environ["RUNNER_TEMP"])/"previous-ota.json"))
+          requested=int(os.environ["VERSION_CODE"])
+          assert requested >= m["versionCode"], "Refusing older version"
+          existing=requested == m["versionCode"]
+          if existing:
+              assert m["versionName"] == os.environ["VERSION"], "Version name mismatch"
+          with open(os.environ["GITHUB_ENV"],"a") as out:
+              out.write("ALREADY_PUBLISHED="+str(existing).lower()+"\n")
+          PYCODE
+          if [ "$VERSION_CODE" = "$(python3 -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/previous-ota.json"))["versionCode"])')" ]; then
+            # Recovery builds may only change the verification workflow, never the released app.
+            test -z "$(git diff --name-only origin/source HEAD -- . ':!.github/workflows/publish-from-source.yml')"
+          fi
       - name: Build release APK
         run: |
           set -euo pipefail
@@ -100,17 +121,19 @@ jobs:
           ! "$SDKBT/aapt" dump permissions "$APK" | grep -F android.permission.CAMERA
           echo "APK=$APK" >> "$GITHUB_ENV"
       - name: Enable KVM
+        if: env.ALREADY_PUBLISHED != 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Verify Android 17 phone, tablet and signed upgrade
+        if: env.ALREADY_PUBLISHED != 'true'
         run: bash tests/start-android17.sh
       - name: Merge verified release candidate into source
         if: github.ref_name != 'source'
         run: |
           set -euo pipefail
-          test "$GITHUB_REF_NAME" = "work/pdf-2.1.2"
+          [[ "$GITHUB_REF_NAME" =~ ^work/pdf-[A-Za-z0-9._-]+$ ]]
           git fetch origin source
           SOURCE_HEAD=$(git rev-parse origin/source)
           test "$(git merge-base "$GITHUB_SHA" "$SOURCE_HEAD")" = "$SOURCE_HEAD"
@@ -120,6 +143,7 @@ jobs:
           git fetch origin source
           test "$(git rev-parse "origin/source^{tree}")" = "$(git rev-parse "$GITHUB_SHA^{tree}")"
       - name: Publish checked APK and OTA metadata to main
+        if: env.ALREADY_PUBLISHED != 'true'
         run: |
           set -euo pipefail
           RELEASE_DIR="$RUNNER_TEMP/release-main"
@@ -154,6 +178,7 @@ jobs:
           git -C "$RELEASE_DIR" commit -m "Publish Phantom PDF $VERSION"
           git -C "$RELEASE_DIR" push origin main
       - name: Create GitHub release
+        if: env.ALREADY_PUBLISHED != 'true'
         run: |
           set -euo pipefail
           TAG="v$VERSION"
@@ -166,12 +191,12 @@ jobs:
         run: |
           set -euo pipefail
           export PUBLIC_APK="$RUNNER_TEMP/public-verified.apk"
-          for attempt in $(seq 1 12); do
-            if curl -fsSL --max-time 20 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID-$attempt" > "$RUNNER_TEMP/public-ota.json" &&
+          for attempt in $(seq 1 30); do
+            if curl -fsSL -H "Cache-Control: no-cache" --max-time 20 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID-$attempt" > "$RUNNER_TEMP/public-ota.json" &&
               python3 - "$RUNNER_TEMP/public-ota.json" <<'PYCODE'
           import json,os,sys
           with open(sys.argv[1]) as f: m=json.load(f)
-          assert m["versionCode"]==int(os.environ["VERSION_CODE"])
+          assert m["versionCode"]==int(os.environ["VERSION_CODE"]), f"Public OTA propagation: received {m['versionCode']}, expected {os.environ['VERSION_CODE']}"
           assert m["versionName"]==os.environ["VERSION"]
           assert m["apkUrl"]=="https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-"+os.environ["VERSION"]+".apk"
           PYCODE
@@ -191,7 +216,7 @@ jobs:
                 exit 0
               fi
             fi
-            sleep 5
+            sleep 10
           done
           echo "Public APK or OTA metadata verification failed" >&2
           exit 1
