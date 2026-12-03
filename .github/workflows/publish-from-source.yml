@@ -118,7 +118,7 @@ jobs:
           "$SDKBT/aapt" dump badging "$APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
           test "$(stat -c %s "$APK")" -lt 58766987
           "$SDKBT/zipalign" -c -P 16 4 "$APK"
-          ! "$SDKBT/aapt" dump permissions "$APK" | grep -F android.permission.CAMERA
+          "$SDKBT/aapt" dump permissions "$APK" | grep -F android.permission.CAMERA
           echo "APK=$APK" >> "$GITHUB_ENV"
       - name: Enable KVM
         if: env.ALREADY_PUBLISHED != 'true'

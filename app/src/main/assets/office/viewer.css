@@ -1,0 +1,9 @@
+* { box-sizing: border-box }
+html, body { margin:0; height:100%; width:100%; }
+body { display:flex; flex-direction:column; background:#e5e7eb; color:#191f2a; font: 16px system-ui,sans-serif; }
+#status, #warning { flex: 0 0 auto; text-align:center; padding:12px; }
+#warning { background:#fff1cf; color:#563d08; }
+#controls {flex:0 0 auto; text-align:center; padding:6px; background:#f6f7fa; }
+button { min-height:42px; min-width:42px; padding:6px 14px; border:1px solid #c6cad2; border-radius:8px; margin:3px; background:white; color:#191f2a; font:inherit; }
+#viewer { flex:1 1 auto; overflow:hidden; position:relative; min-height:0; width:100%; }
+[hidden] { display:none !important; }

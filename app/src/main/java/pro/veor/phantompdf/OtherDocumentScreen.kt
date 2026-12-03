@@ -53,6 +53,7 @@ import kotlin.math.max
  */
 enum class OtherDocumentKind(val extensions: Set<String>, val types: Set<String>) {
     TXT(setOf("txt"), setOf("text/plain")),
+    RTF(setOf("rtf"), setOf("application/rtf", "text/rtf", "application/x-rtf")),
     CSV(setOf("csv", "tsv"), setOf("text/csv", "application/csv", "text/tab-separated-values")),
     IMAGE(setOf("jpg", "jpeg", "png", "webp", "heic", "heif"), setOf("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence")),
     EPUB(setOf("epub"), setOf("application/epub+zip")),
@@ -66,7 +67,7 @@ enum class OtherDocumentKind(val extensions: Set<String>, val types: Set<String>
             val known = entries.firstOrNull { extension in it.extensions }
             if (known != null) return known
             // Do not misidentify a named unsupported Office file as plain text.
-            if (extension in setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "odt", "ods", "odp", "zip")) return null
+            if (extension in setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "zip")) return null
             val normalized = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
             return entries.firstOrNull { normalized in it.types }
         }
@@ -328,6 +329,7 @@ private suspend fun openOtherContent(file: File, kind: OtherDocumentKind): Other
     require(file.isFile) { "Файл больше недоступен" }
     when (kind) {
         OtherDocumentKind.TXT -> OtherContent.Reading(splitForReading(decodeDocumentText(readBounded(file.inputStream()))))
+        OtherDocumentKind.RTF -> OtherContent.Reading(splitForReading(parseRtfText(readBounded(file.inputStream()))), true)
         OtherDocumentKind.CSV -> OtherContent.Table(parseDocumentCsv(decodeDocumentText(readBounded(file.inputStream())), if (file.extension.equals("tsv", true)) '\t' else null))
         OtherDocumentKind.IMAGE -> OtherContent.Picture(decodeLocalImage(file))
         OtherDocumentKind.EPUB -> OtherContent.Reading(epubReading(file), true)
@@ -352,7 +354,7 @@ fun OtherDocumentScreen(file: File, name: String, kind: OtherDocumentKind, onBac
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") }
             Column(Modifier.weight(1f)) {
                 Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (kind in listOf(OtherDocumentKind.EPUB, OtherDocumentKind.FB2)) "Текстовый режим книги" else kind.name, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (kind in listOf(OtherDocumentKind.EPUB, OtherDocumentKind.FB2)) "Текстовый режим книги" else if (kind == OtherDocumentKind.RTF) "RTF · текстовый режим" else kind.name, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (content is OtherContent.Reading) {
                 TextButton(onClick = { fontSize = (fontSize - 2).coerceAtLeast(12) }) { Text("А−") }

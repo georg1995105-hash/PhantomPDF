@@ -78,7 +78,7 @@ data class PdfHighlight(val page:Int,val color:Int,val left:Float,val top:Float,
 
 data class Document(val id: String, val name: String, val page: Int = 0, val total: Int = 0,
                     val marks: Set<Int> = emptySet(), val opened: Long = System.currentTimeMillis(),
-                    val format: String = "pdf", val encrypted: Boolean = false)
+                    val format: String = "pdf", val encrypted: Boolean = false, val folder: String = "")
 
 class Store(private val context: Context) {
     private val prefs = context.getSharedPreferences("pdf", Context.MODE_PRIVATE)
@@ -138,50 +138,51 @@ class Store(private val context: Context) {
             val id=o.getString("id")
             require(id.matches(Regex("[a-f0-9]{64}")))
             Document(id,o.getString("name"),o.optInt("page").coerceAtLeast(0),o.optInt("total").coerceAtLeast(0),
-                (0 until m.length()).mapNotNull { j -> m.optInt(j,-1).takeIf {it>=0} }.toSet(),o.optLong("opened"),o.optString("format","pdf"),o.optBoolean("encrypted",false))
+                (0 until m.length()).mapNotNull { j -> m.optInt(j,-1).takeIf {it>=0} }.toSet(),o.optLong("opened"),o.optString("format","pdf"),o.optBoolean("encrypted",false),o.optString("folder",""))
         }.getOrNull() }.filter { file(it).isFile }
     }.getOrDefault(emptyList())
     private fun save() {
         val a = JSONArray()
         documents.forEach { d -> a.put(JSONObject().put("id",d.id).put("name",d.name).put("page",d.page)
-            .put("encrypted",d.encrypted).put("format",d.format).put("total",d.total).put("marks",JSONArray(d.marks.sorted())).put("opened",d.opened)) }
+            .put("folder",d.folder).put("encrypted",d.encrypted).put("format",d.format).put("total",d.total).put("marks",JSONArray(d.marks.sorted())).put("opened",d.opened)) }
         prefs.edit().putString("docs",a.toString()).apply()
     }
     fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
     fun remove(d: Document) { thumbnails.remove(d.id); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("horizontal:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d).delete() }
     suspend fun import(uri: Uri, password: String? = null): Document = withContext(Dispatchers.IO) {
-        val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Документ.pdf"
+        val rawName = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Документ.pdf"
+        val mime=context.contentResolver.getType(uri)
+        val officeExt=officeExtension(rawName) ?: officeExtensionForMime(mime)
+        val name=if(officeExt!=null&&officeExtension(rawName)==null) "$rawName.$officeExt" else rawName
         val tmp = File.createTempFile("import-", ".tmp", dir)
         try {
             val hash = MessageDigest.getInstance("SHA-256")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { output ->
                     val buf = ByteArray(65536)
-                    while (true) { ensureActive(); val n = input.read(buf); if(n < 0) break; output.write(buf,0,n); hash.update(buf,0,n) }
+                    var bytes=0L
+                    while (true) { ensureActive(); val n = input.read(buf); if(n < 0) break; bytes+=n
+                        if(officeExt!=null) require(bytes<=OFFICE_FILE_LIMIT) { "Офисный документ слишком большой" }
+                        output.write(buf,0,n); hash.update(buf,0,n)
+                    }
                 }
             } ?: error("Не удалось открыть файл")
             val id = hash.digest().joinToString("") { "%02x".format(it) }
             val previous = withContext(Dispatchers.Main) { documents.firstOrNull { it.id == id } }
-            val mime=context.contentResolver.getType(uri)
+            if(officeExt!=null) validateOfficeArchive(tmp,officeExt)
             val kind=OtherDocumentKind.detect(name,mime)
-            val format=previous?.format ?: kind?.name ?: "pdf"
+            val format=previous?.format ?: (if(officeExt!=null) "OFFICE" else kind?.name ?: "pdf")
             val target=if(format=="pdf") file(id) else File(dir,"$id.document")
             var encrypted = previous?.encrypted ?: false
             val count=if(format!="pdf") 1
-                else if(previous!=null&&target.isFile&&!previous.encrypted) previous.total
-                else if(password!=null || previous?.encrypted==true) {
+                else {
                     val info=readPdfAccess(context,tmp,password.orEmpty())
                     encrypted=info.encrypted
                     info.pages
-                } else try { openRenderer(tmp).use { it.pageCount } }
-                    catch(e: SecurityException) {
-                        val info=readPdfAccess(context,tmp,"")
-                        encrypted=info.encrypted
-                        info.pages
-                    }
+                }
             require(count > 0) { "В документе нет страниц" }
             if (!target.exists()) check(tmp.renameTo(target)) { "Не удалось сохранить файл" }
-            (previous ?: Document(id,name,total=count,format=format,encrypted=encrypted)).copy(opened=System.currentTimeMillis())
+            (previous ?: Document(id,name,total=count,format=format,encrypted=encrypted)).copy(total=count,encrypted=encrypted,opened=System.currentTimeMillis())
         } finally { tmp.delete() }
     }
 }
@@ -295,7 +296,16 @@ class MainActivity : ComponentActivity() {
             else -> emptyList()
         }
         val clips=i.clipData?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } }.orEmpty()
-        return (primary+clips).distinct().filter { it.scheme in setOf("content","file") }
+        return (primary+clips).distinct().filter { uri ->
+            uri.scheme=="content" || (uri.scheme=="file" && runCatching {
+                val root=android.os.Environment.getExternalStorageDirectory().canonicalFile
+                val file=File(uri.path ?: error("Missing path")).canonicalFile
+                val prefix=root.path+File.separator
+                file.path.startsWith(prefix) &&
+                    !file.path.startsWith(prefix+"Android"+File.separator+"data"+File.separator) &&
+                    !file.path.startsWith(prefix+"Android"+File.separator+"obb"+File.separator)
+            }.getOrDefault(false))
+        }
     }
     @Suppress("DEPRECATION")
     private fun Intent.streamUri(): Uri? = if (Build.VERSION.SDK_INT >= 33) {
@@ -314,7 +324,8 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     var notesOpen by rememberSaveable { mutableStateOf(false) }
     var scannerOpen by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
-    var lockedUri by remember { mutableStateOf<Uri?>(null) }
+    var lockedUris by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
+    val lockedUri=lockedUris.firstOrNull()
     var unlockedId by remember { mutableStateOf<String?>(null) }
     var sessionPassword by remember { mutableStateOf("") }
     var copyAllowed by remember { mutableStateOf(true) }
@@ -352,7 +363,6 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     }
     fun open(uris: List<Uri>, password: String? = null) {
         if(busy || uris.isEmpty()) return
-        if(password!=null) lockedUri=null
         busy = true
         scope.launch {
             var first: Document?=null
@@ -366,14 +376,15 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
                             unlockedId=doc.id; sessionPassword=password.orEmpty(); copyAllowed=access.copyAllowed
                         }
                         store.upsert(doc)
+                        if(uri in lockedUris) { lockedUris=ArrayList(lockedUris.filterNot { it==uri }); passwordText="";passwordError=null }
                         if(first==null) first=doc
                     } catch(e: CancellationException) { throw e }
                     catch(e: com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException) {
-                        lockedUri=uri; passwordError=if(password!=null) "Неверный пароль" else null
+                        if(uri !in lockedUris) lockedUris=ArrayList(lockedUris+uri); passwordError=if(password!=null) "Неверный пароль" else null
                     }
                     catch(e: Exception) { failed++ }
                 }
-                first?.let { notesOpen=false; scannerOpen=false; toolsOpen=false; current=it.id; if(lockedUri==null){passwordText="";passwordError=null} }
+                first?.let { notesOpen=false; scannerOpen=false; toolsOpen=false; current=it.id; if(lockedUris.isEmpty()){passwordText="";passwordError=null} }
                 if(failed>0) error=if(first==null) "Не удалось открыть документ. Возможно, формат не поддерживается, файл повреждён или защищён паролем."
                     else "Не удалось открыть файлов: $failed. Остальные сохранены в библиотеке."
             } finally { busy=false }
@@ -394,7 +405,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     if(notesOpen) { NotesScreen(notes, onBack={notesOpen=false}, openId=sharedNoteId, onOpened={sharedNoteId=null}); return }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
-        val launchPicker = { picker.launch(arrayOf("application/pdf")+OtherDocumentKind.mimeTypes); Unit }
+        val launchPicker = { picker.launch(arrayOf("application/pdf")+OtherDocumentKind.mimeTypes+officeMimeTypes); Unit }
         val select: (Document)->Unit = { d -> store.upsert(d.copy(opened=System.currentTimeMillis())); current=d.id }
         val split = wide && !expanded
         Row(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -403,7 +414,9 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
             }
             if(split) VerticalDivider()
             if(doc != null) Box(Modifier.weight(1f).fillMaxHeight()) {
-                key(doc.id,split) { if(doc.format!="pdf") {
+                key(doc.id,split) { if(doc.format=="OFFICE") {
+                    OfficeDocumentScreen(store.file(doc),doc.name,onBack={current=null})
+                } else if(doc.format!="pdf") {
                     val kind=OtherDocumentKind.values().firstOrNull { it.name==doc.format }
                     if(kind!=null) OtherDocumentScreen(store.file(doc),doc.name,kind,onBack={current=null})
                     else Text("Формат не поддерживается")
@@ -419,7 +432,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
         }
     }
     if(lockedUri!=null || (doc?.encrypted==true && unlockedId!=doc.id)) {
-        fun dismissPassword(){lockedUri=null;passwordText="";passwordError=null;if(doc?.encrypted==true&&unlockedId!=doc.id)current=null}
+        fun dismissPassword(){if(lockedUris.isNotEmpty()) lockedUris=ArrayList(lockedUris.drop(1));passwordText="";passwordError=null;if(doc?.encrypted==true&&unlockedId!=doc.id)current=null}
         AlertDialog(onDismissRequest={if(!busy)dismissPassword()},title={Text("Пароль PDF")},text={
             Column {
                 OutlinedTextField(passwordText,{passwordText=it},singleLine=true,label={Text("Пароль документа")},visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation())
@@ -471,6 +484,9 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
     BackHandler(enabled=searchOpen&&!settings) { closeSearch() }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
     var formatFilter by rememberSaveable { mutableStateOf("all") }
+    var folderFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var folderMenu by remember { mutableStateOf(false) }
+    var moveToFolder by remember { mutableStateOf<Document?>(null) }
     var menu by remember { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf("Дата") }
     var sortMenu by remember { mutableStateOf(false) }
@@ -508,12 +524,21 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
             Box { TextButton(onClick={sortMenu=true}) { Text(sort) }; DropdownMenu(sortMenu,{sortMenu=false}) { listOf("Дата","Имя","Размер").forEach { option -> DropdownMenuItem(text={Text(option)},onClick={sort=option;sortMenu=false}) } } }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(!onlyFavorites,{onlyFavorites=false},{Text("Все документы")}); FilterChip(onlyFavorites,{onlyFavorites=true},{Text("Избранное")}) }
+        val folders=store.documents.map { it.folder }.filter { it.isNotBlank() }.distinct().sorted()
+        if(folders.isNotEmpty()) Box {
+            TextButton(onClick={folderMenu=true}) { Text(folderFilter?.ifBlank{"Без папки"}?:"Все папки") }
+            DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}) {
+                DropdownMenuItem(text={Text("Все папки")},onClick={folderFilter=null;folderMenu=false})
+                DropdownMenuItem(text={Text("Без папки")},onClick={folderFilter="";folderMenu=false})
+                folders.forEach { folder -> DropdownMenuItem(text={Text(folder)},onClick={folderFilter=folder;folderMenu=false}) }
+            }
+        }
         val formats=store.documents.map { it.format }.distinct().sorted()
         if(formats.size>1) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             FilterChip(formatFilter=="all",{formatFilter="all"},{Text("Все форматы")})
-            formats.forEach { format -> FilterChip(formatFilter==format,{formatFilter=format},{Text(if(format=="IMAGE") "Фото" else format.uppercase())}) }
+            formats.forEach { format -> FilterChip(formatFilter==format,{formatFilter=format},{Text(when(format){"IMAGE"->"Фото";"OFFICE"->"Office";else->format.uppercase()})}) }
         }
-        val filtered = store.documents.filter { it.id !in hidden && it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) && (formatFilter=="all" || formatFilter !in formats || it.format==formatFilter) }
+        val filtered = store.documents.filter { it.id !in hidden && it.name.contains(filter,true) && (!onlyFavorites || it.id in store.favorites) && (formatFilter=="all" || formatFilter !in formats || it.format==formatFilter) && (folderFilter==null || (folderFilter!="" && folderFilter !in folders) || it.folder==folderFilter) }
         val items = when(sort) { "Имя" -> filtered.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }; "Размер" -> filtered.sortedByDescending { store.file(it).length() }; else -> filtered.sortedByDescending { it.opened } }
         if(items.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
             Text(if(store.documents.isEmpty()) "Откройте первый документ" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -532,6 +557,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                             IconButton(onClick={menu=d.id},modifier=Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert,"Действия") }
                             DropdownMenu(expanded=menu==d.id,onDismissRequest={menu=null}) {
                                 DropdownMenuItem(text={Text("Переименовать")},onClick={menu=null;rename=d})
+                                DropdownMenuItem(text={Text("Переместить в папку")},onClick={menu=null;moveToFolder=d})
                                 DropdownMenuItem(text={Text(if(d.id in store.favorites) "Убрать из избранного" else "В избранное")},onClick={menu=null;store.toggleFavorite(d.id)})
                                 DropdownMenuItem(text={Text("Удалить из библиотеки")},onClick={menu=null;delete=d})
                             }
@@ -551,6 +577,17 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
             FilledTonalButton(onClick=onTools,modifier=Modifier.weight(1f)) { Text("PDF-инструменты") }
         }
         Spacer(Modifier.height(12.dp))
+    }
+    moveToFolder?.let { d ->
+        var folder by remember(d.id) { mutableStateOf(d.folder) }
+        val existing=store.documents.map{it.folder}.filter{it.isNotBlank()}.distinct().sorted()
+        AlertDialog(onDismissRequest={moveToFolder=null},title={Text("Папка документа")},text={
+            Column(Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(folder,{folder=it.take(80)},singleLine=true,label={Text("Название папки")},supportingText={Text("Оставьте пустым, чтобы убрать из папки")})
+                existing.forEach { item -> TextButton(onClick={folder=item}){Text(item)} }
+            }
+        },confirmButton={TextButton(onClick={store.upsert(d.copy(folder=folder.trim()));moveToFolder=null}){Text("Сохранить")}},
+          dismissButton={TextButton(onClick={moveToFolder=null}){Text("Отмена")}})
     }
     rename?.let { d -> RenameDocument(d,{rename=null},{name -> store.upsert(d.copy(name=name));rename=null}) }
     delete?.let { d -> AlertDialog(onDismissRequest={delete=null},title={Text("Удалить из приложения?")},text={Text("Локальная копия будет удалена. После подтверждения можно отменить действие.")},confirmButton={TextButton(onClick={delete=null;confirmDelete(d)}){Text("Удалить")}},dismissButton={TextButton(onClick={delete=null}){Text("Отмена")}}) }

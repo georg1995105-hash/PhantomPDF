@@ -17,13 +17,15 @@ import kotlinx.coroutines.*
 import java.io.File
 
 fun shareDocument(context: Context, store: Store, doc: Document) {
+    try {
     val uri = FileProvider.getUriForFile(context, context.packageName + ".updates", store.file(doc),doc.name.replace('/','_').replace('\\','_'))
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = if(doc.format=="pdf") "application/pdf" else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(doc.name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    try {context.startActivity(Intent.createChooser(intent, "Поделиться документом"))} catch(e:Exception){Toast.makeText(context,"Не удалось отправить документ",Toast.LENGTH_SHORT).show()}
+    context.startActivity(Intent.createChooser(intent, "Поделиться документом"))
+    } catch(e:Exception){Toast.makeText(context,"Не удалось отправить документ",Toast.LENGTH_SHORT).show()}
 }
 
 fun sharePdf(context: Context, store: Store, doc: Document) = shareDocument(context,store,doc)

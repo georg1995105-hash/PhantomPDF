@@ -46,7 +46,7 @@ fun printPdf(context: Context, source: Uri, password: String) {
         ) {
             scope.launch {
                 try {
-                    val selected = (0 until count).filter { index -> pages.any { it.contains(index) } }
+                    val selected = (0 until count).filter { index -> pages.any { index in it.start..it.end } }
                     require(selected.isNotEmpty())
                     withContext(Dispatchers.IO) {
                         var output: File? = null

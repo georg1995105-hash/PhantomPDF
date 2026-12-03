@@ -1,5 +1,7 @@
 package pro.veor.phantompdf
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -35,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,13 +45,15 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.OutputStream
+import kotlin.coroutines.coroutineContext
 import java.util.UUID
 import kotlin.math.*
 
-private enum class ScanFilter(val label: String) { ORIGINAL("Оригинал"), COLOR("Документ"), GRAY("Ч/Б") }
-private data class ScanPoint(val x: Float, val y: Float)
+internal enum class ScanFilter(val label: String) { ORIGINAL("Оригинал"), COLOR("Документ"), GRAY("Ч/Б") }
+internal data class ScanPoint(val x: Float, val y: Float)
 private val fullCorners = listOf(ScanPoint(0f,0f),ScanPoint(1f,0f),ScanPoint(1f,1f),ScanPoint(0f,1f))
-private data class ScanPage(val file: File, val points: List<ScanPoint>, val filter: ScanFilter = ScanFilter.COLOR, val rotation: Int = 0)
+internal data class ScanPage(val file: File, val points: List<ScanPoint>, val filter: ScanFilter = ScanFilter.COLOR, val rotation: Int = 0)
 
 private fun scanCache(context: Context) = File(context.cacheDir,"scanner").apply { mkdirs() }
 private fun Context.activity(): Activity? = when(this) {
@@ -130,7 +135,7 @@ private fun validCorners(q:List<ScanPoint>):Boolean {
         ((b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x)) > .006f
     }
 }
-private fun correctedScan(page: ScanPage, max: Int): Bitmap {
+internal fun correctedScan(page: ScanPage, max: Int): Bitmap {
     val source=decodeScan(page.file,max)
     try {
         val q=page.points.map { ScanPoint(it.x*source.width,it.y*source.height) }
@@ -189,6 +194,39 @@ private fun correctedScan(page: ScanPage, max: Int): Bitmap {
     } finally { source.recycle() }
 }
 
+/** Exports the same corrected pages shown in preview without modifying the original photo files. */
+internal suspend fun writeScannedPdf(pages:List<ScanPage>,stream:OutputStream) {
+    require(pages.isNotEmpty())
+    val pdf=PdfDocument()
+    try {
+        pages.forEachIndexed { i,p ->
+            coroutineContext.ensureActive()
+            val bitmap=correctedScan(p,2200)
+            try {
+                val ratio=842f/max(bitmap.width,bitmap.height)
+                val width=(bitmap.width*ratio).roundToInt().coerceAtLeast(1)
+                val height=(bitmap.height*ratio).roundToInt().coerceAtLeast(1)
+                val page=pdf.startPage(PdfDocument.PageInfo.Builder(width,height,i+1).create())
+                try {
+                    page.canvas.drawBitmap(bitmap,null,android.graphics.Rect(0,0,width,height),Paint(Paint.FILTER_BITMAP_FLAG))
+                } finally {
+                    pdf.finishPage(page)
+                }
+            } finally {bitmap.recycle()}
+        }
+        coroutineContext.ensureActive()
+        pdf.writeTo(stream)
+    } finally {pdf.close()}
+}
+
+internal fun writeScannedImage(page:ScanPage,mime:String,stream:OutputStream) {
+    require(mime=="image/png" || mime=="image/jpeg")
+    val bitmap=correctedScan(page,2200)
+    try {
+        check(bitmap.compress(if(mime=="image/png") Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,95,stream))
+    } finally {bitmap.recycle()}
+}
+
 @Composable
 fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
     val context=LocalContext.current
@@ -199,13 +237,14 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
     var error by remember { mutableStateOf<String?>(null) }
     var confirmExit by remember { mutableStateOf(false) }
     var crop by rememberSaveable { mutableStateOf(true) }
+    var liveCamera by rememberSaveable { mutableStateOf(false) }
     var pendingName by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingFile= { pendingName?.let { File(scanCache(context),it) } }
     var image by remember { mutableStateOf<Bitmap?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
     var output by rememberSaveable { mutableStateOf("application/pdf") }
     fun back(){ if(!busy){if(pages.isEmpty()) onBack() else confirmExit=true} }
-    BackHandler { back() }
+    BackHandler(enabled=!liveCamera) { back() }
     DisposableEffect(Unit) { onDispose { if(context.activity()?.isChangingConfigurations!=true) { pages.forEach{it.file.delete()};pendingFile()?.delete() } } }
     LaunchedEffect(pages.size){ selected=selected.coerceIn(0,pages.lastIndex.coerceAtLeast(0)) }
     fun add(files:List<File>){
@@ -227,6 +266,14 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
     val camera=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val file=pendingFile();pendingName=null
         if(file!=null){if(success && file.length()>0) add(listOf(file)) else file.delete()}
+    }
+    fun systemCamera(){
+        val f=File(scanCache(context),UUID.randomUUID().toString()+".jpg")
+        try{pendingName=f.name;camera.launch(FileProvider.getUriForFile(context,context.packageName+".updates",f))}
+        catch(_:Exception){pendingName=null;f.delete();error="Камера недоступна. Выберите фото из галереи."}
+    }
+    val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        if(granted)liveCamera=true else error="Доступ к камере не предоставлен. Разрешите его в настройках Android или выберите фотографии из галереи."
     }
     val gallery=rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if(uris.isNotEmpty()){
@@ -263,27 +310,8 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
             try{
                 withContext(Dispatchers.IO){
                     context.contentResolver.openOutputStream(uri,"w")?.use{stream->
-                        if(mime=="application/pdf"){
-                            val pdf=PdfDocument()
-                            try {
-                                snapshot.forEachIndexed { i,p ->
-                                    coroutineContext.ensureActive()
-                                    val bitmap=correctedScan(p,2200)
-                                    try{
-                                        val ratio=842f/max(bitmap.width,bitmap.height)
-                                        val width=(bitmap.width*ratio).roundToInt().coerceAtLeast(1)
-                                        val height=(bitmap.height*ratio).roundToInt().coerceAtLeast(1)
-                                        val page=pdf.startPage(PdfDocument.PageInfo.Builder(width,height,i+1).create())
-                                        page.canvas.drawBitmap(bitmap,null,android.graphics.Rect(0,0,width,height),Paint(Paint.FILTER_BITMAP_FLAG))
-                                        pdf.finishPage(page)
-                                    }finally{bitmap.recycle()}
-                                }
-                                pdf.writeTo(stream)
-                            } finally { pdf.close() }
-                        } else {
-                            val bitmap=correctedScan(snapshot[index],2200)
-                            try{check(bitmap.compress(if(mime=="image/png")Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,95,stream))}finally{bitmap.recycle()}
-                        }
+                        if(mime=="application/pdf") writeScannedPdf(snapshot,stream)
+                        else writeScannedImage(snapshot[index],mime,stream)
                     } ?: error("Не удалось создать файл")
                 }
                 if(mime=="application/pdf") onSaved(uri) else error="Изображение сохранено"
@@ -311,6 +339,13 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
             previewLoading=false
         }
     }
+    if(liveCamera){
+        LiveScannerCamera(onBack={liveCamera=false},onSystemCamera={liveCamera=false;systemCamera()},onCaptured={file->
+            liveCamera=false
+            add(listOf(file))
+        })
+        return
+    }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
             TextButton(onClick=::back,enabled=!busy){Text("‹ Назад")}
@@ -319,9 +354,8 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             Button(enabled=!busy&&pages.size<50,onClick={
-                val f=File(scanCache(context),UUID.randomUUID().toString()+".jpg")
-                try{pendingName=f.name;camera.launch(FileProvider.getUriForFile(context,context.packageName+".updates",f))}
-                catch(_:Exception){pendingName=null;f.delete();error="Камера недоступна. Выберите фото из галереи."}
+                if(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)liveCamera=true
+                else cameraPermission.launch(Manifest.permission.CAMERA)
             },modifier=Modifier.weight(1f)){Text("Камера")}
             FilledTonalButton(enabled=!busy&&pages.size<50,onClick={gallery.launch("image/*")},modifier=Modifier.weight(1f)){Text("Из галереи")}
         }
