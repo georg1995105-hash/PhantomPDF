@@ -136,12 +136,18 @@ jobs:
           ANDROID_TEST_IMAGE: 'system-images;android-36;google_apis;x86_64'
           SCREENSHOTS_ONLY: '1'
         run: bash tests/start-android17.sh
+      - name: Compose dark catalog presentation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/screenshot-venv"
+          "$RUNNER_TEMP/screenshot-venv/bin/pip" install --quiet Pillow==11.3.0
+          "$RUNNER_TEMP/screenshot-venv/bin/python" tests/compose-store-cards.py "$RUNNER_TEMP/store-screenshots" "$RUNNER_TEMP/store-premium"
       - name: Archive verified screenshots and icon
         uses: actions/upload-artifact@v4
         with:
-          name: PDF-Pro-3.0.2-RuStore-images
+          name: PDF-Pro-3.0.2-RuStore-premium
           path: |
             ${{ runner.temp }}/store-screenshots/
+            ${{ runner.temp }}/store-premium/
             store/rustore/icon.png
           if-no-files-found: error
           retention-days: 30
