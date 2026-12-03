@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.infomaniak.lib.pdfview.PDFView
+import com.infomaniak.lib.pdfview.link.DefaultLinkHandler
 import com.infomaniak.lib.pdfview.util.FitPolicy
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -106,13 +107,6 @@ class Store(private val context: Context) {
         items.forEach { a.put(JSONObject().put("page",it.page).put("color",it.color).put("l",it.left.toDouble()).put("t",it.top.toDouble()).put("r",it.right.toDouble()).put("b",it.bottom.toDouble())) }
         prefs.edit().putString("highlights:$id",a.toString()).apply()
     }
-    private fun ocrDir(id:String)=File(context.filesDir,"ocr-text/$id")
-    fun ocrText(id:String,page:Int):String? = runCatching {File(ocrDir(id),"$page.txt").takeIf {it.isFile}?.readText()}.getOrNull()
-    fun saveOcrText(id:String,page:Int,text:String) {
-        val target=File(ocrDir(id).apply{mkdirs()},"$page.txt")
-        val tmp=File.createTempFile("ocr-",".tmp",target.parentFile)
-        try {tmp.writeText(text);check(tmp.renameTo(target))}finally{tmp.delete()}
-    }
     var trimWhiteMargins by mutableStateOf(prefs.getBoolean("trimWhiteMargins",true)); private set
     fun updateTrimWhiteMargins(value:Boolean) {
         trimWhiteMargins=value
@@ -124,13 +118,15 @@ class Store(private val context: Context) {
         if(current.page!=page)upsert(current.copy(page=page))
     }
     fun readerOffset(id: String) = prefs.getFloat("offset:$id",-1f)
+    fun readerHorizontalOffset(id: String) = prefs.getFloat("horizontal:$id",Float.NaN)
     fun readerRotation(id:String)=prefs.getInt("rotation:$id",0)
     fun saveRotation(id:String,rotation:Int){prefs.edit().putInt("rotation:$id",rotation).apply()}
     fun readerNight(id: String) = prefs.getBoolean("night:$id",false)
-    fun saveReader(id: String, zoom: Float, offset: Float) {
+    fun saveReader(id: String, zoom: Float, offset: Float, horizontal: Float = Float.NaN) {
         if(!zoom.isFinite())return
         prefs.edit().putFloat("zoom:$id",zoom.coerceIn(1f,5f))
-            .putFloat("offset:$id",if(offset.isFinite()&&offset>=0f)offset.coerceIn(0f,1f) else -1f).apply()
+            .putFloat("offset:$id",if(offset.isFinite()&&offset>=0f)offset.coerceIn(0f,1f) else -1f)
+            .putFloat("horizontal:$id",horizontal).apply()
     }
     fun saveNight(id: String, night: Boolean) { prefs.edit().putBoolean("night:$id",night).apply() }
     private fun load(): List<Document> = runCatching {
@@ -150,7 +146,7 @@ class Store(private val context: Context) {
         prefs.edit().putString("docs",a.toString()).apply()
     }
     fun upsert(d: Document) { documents = (documents.filterNot { it.id == d.id } + d).sortedByDescending { it.opened }; save() }
-    fun remove(d: Document) { thumbnails.remove(d.id); ocrDir(d.id).deleteRecursively(); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
+    fun remove(d: Document) { thumbnails.remove(d.id); prefs.edit().remove("highlights:${d.id}").remove("zoom:${d.id}").remove("offset:${d.id}").remove("horizontal:${d.id}").remove("night:${d.id}").remove("rotation:${d.id}").apply(); if(d.id in favorites) toggleFavorite(d.id); documents = documents.filterNot { it.id == d.id }; save(); file(d.id).delete() }
     suspend fun import(uri: Uri): Document = withContext(Dispatchers.IO) {
         val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: "Документ.pdf"
         val tmp = File.createTempFile("import-", ".tmp", dir)
@@ -282,7 +278,9 @@ class MainActivity : ComponentActivity() {
 fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullscreen: (Boolean)->Unit) {
     var current by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var scanning by rememberSaveable { mutableStateOf(false) }
+    var notesOpen by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val notes = remember { NotesStore(context.applicationContext) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     fun open(uris: List<Uri>) {
@@ -300,7 +298,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
                     } catch(e: CancellationException) { throw e }
                     catch(e: Exception) { failed++ }
                 }
-                first?.let { current=it.id }
+                first?.let { notesOpen=false; current=it.id }
                 if(failed>0) error=if(first==null) "Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем."
                     else "Не удалось открыть файлов: $failed. Остальные сохранены в библиотеке."
             } finally { busy=false }
@@ -311,8 +309,8 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     val doc = store.documents.firstOrNull { it.id == current }
     var expanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(current) { expanded=false }
-    BackHandler(doc != null && !scanning) { if(expanded) expanded=false else current=null }
-    if(scanning) { ScanScreen(store,onClose={scanning=false},onSaved={d -> store.upsert(d);current=d.id;scanning=false}); return }
+    BackHandler(doc != null && !notesOpen) { if(expanded) expanded=false else current=null }
+    if(notesOpen) { NotesScreen(notes, onBack={notesOpen=false}); return }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
         val launchPicker = { picker.launch(arrayOf("application/pdf")); Unit }
@@ -320,7 +318,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
         val split = wide && !expanded
         Row(Modifier.fillMaxSize().safeDrawingPadding()) {
             if(split || doc == null) Box(if(split) Modifier.width(340.dp).fillMaxHeight() else Modifier.weight(1f), contentAlignment=Alignment.TopCenter) {
-                LibraryScreen(store,launchPicker,select,current,onCamera={scanning=true})
+                LibraryScreen(store,launchPicker,select,current,onNotes={notesOpen=true})
             }
             if(split) VerticalDivider()
             if(doc != null) Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -337,7 +335,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
 }
 
 @Composable
-fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null, onCamera: () -> Unit = {}) {
+fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Unit, selected: String? = null, onNotes: () -> Unit = {}) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<Document?>(null) }
     val deleteScope=rememberCoroutineScope()
@@ -432,7 +430,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button(onClick=onOpen,modifier=Modifier.weight(1f).height(54.dp),shape=RoundedCornerShape(14.dp)) { Icon(Icons.Default.Add,null); Spacer(Modifier.width(8.dp)); Text("Открыть PDF") }
-            FilledTonalButton(onClick=onCamera,modifier=Modifier.width(64.dp).height(54.dp),shape=RoundedCornerShape(14.dp),contentPadding=PaddingValues(0.dp)) { Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_camera),"Сканер документов",Modifier.size(24.dp)) }
+            FilledTonalButton(onClick=onNotes,modifier=Modifier.height(54.dp),shape=RoundedCornerShape(14.dp),contentPadding=PaddingValues(horizontal=12.dp)) { Icon(painterResource(R.drawable.ic_notes),null,Modifier.size(20.dp)); Spacer(Modifier.width(6.dp)); Text("Заметки") }
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -457,14 +455,14 @@ fun DocumentPreview(store: Store, doc: Document) {
 fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) -> Unit, onFullscreen: (Boolean)->Unit, embedded: Boolean = false, onExpand: () -> Unit = {}) {
     val colors=MaterialTheme.colorScheme
     var toolbar by rememberSaveable { mutableStateOf(false) }
-    var page by rememberSaveable { mutableIntStateOf(doc.page.coerceIn(0,doc.total.coerceAtLeast(1)-1)) }
+    val initialPage = remember(doc.id) { doc.page.coerceIn(0,doc.total.coerceAtLeast(1)-1) }
+    var page by rememberSaveable { mutableIntStateOf(initialPage) }
     var viewer by remember { mutableStateOf<PDFView?>(null) }
     var ready by remember { mutableStateOf(false) }
     var zoom by remember { mutableFloatStateOf(store.readerZoom(doc.id).coerceIn(1f,5f)) }
     var interacted by remember { mutableStateOf(false) }
     var hostView by remember { mutableStateOf<ReaderGestureHost?>(null) }
     var exporting by remember { mutableStateOf(false) }
-    var recognizing by remember { mutableStateOf(false) }
     val latestBack by rememberUpdatedState(onBack)
     val latestError by rememberUpdatedState(onError)
     val latestTap by rememberUpdatedState { interacted=true;toolbar=!toolbar }
@@ -476,7 +474,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
             viewer?.let { pdf ->
                 if(pdf.pageCount>0&&!pdf.isRecycled) {
                     store.savePage(doc.id,pdf.currentPage)
-                    store.saveReader(doc.id,pdf.zoom,pdf.positionOffset)
+                    store.saveReader(doc.id,pdf.zoom,pdf.positionOffset,pdf.currentXOffset / pdf.width.coerceAtLeast(1))
                 }
             }
         }
@@ -513,16 +511,19 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
         if(!ready)return@LaunchedEffect
         var lastZoom=Float.NaN
         var lastOffset=Float.NaN
+        var lastX=Float.NaN
         while(true) {
             delay(350)
             if(pdf.isRecycled||pdf.pageCount==0)break
             val z=pdf.zoom
             val raw=pdf.positionOffset
             val pos=if(raw.isFinite())raw.coerceIn(0f,1f) else -1f
-            if(kotlin.math.abs(z-lastZoom)<.001f&&kotlin.math.abs(pos-lastOffset)<.0001f &&
+            val x=pdf.currentXOffset / pdf.width.coerceAtLeast(1)
+            val savedX=store.readerHorizontalOffset(doc.id)
+            if(kotlin.math.abs(z-lastZoom)<.001f&&kotlin.math.abs(pos-lastOffset)<.0001f&&kotlin.math.abs(x-lastX)<.0001f &&
                 (kotlin.math.abs(store.readerZoom(doc.id)-z)>.001f ||
-                kotlin.math.abs(store.readerOffset(doc.id)-pos)>.0001f))store.saveReader(doc.id,z,pos)
-            lastZoom=z;lastOffset=pos
+                kotlin.math.abs(store.readerOffset(doc.id)-pos)>.0001f || !savedX.isFinite() || kotlin.math.abs(savedX-x)>.0001f))store.saveReader(doc.id,z,pos,x)
+            lastZoom=z;lastOffset=pos;lastX=x
         }
     }
     LaunchedEffect(viewer,toolbar,ready) {
@@ -562,7 +563,7 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                     host.onInteraction={latestInteraction()}
                     pdf.setBackgroundColor(android.graphics.Color.WHITE)
                     pdf.fromFile(store.file(doc.id))
-                        .defaultPage(page)
+                        .defaultPage(initialPage)
                         .enableSwipe(true)
                         .swipeHorizontal(false)
                         .enableDoubletap(true)
@@ -583,9 +584,11 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                                     val offset=store.readerOffset(doc.id)
                                     if(saved>1.01f) {
                                         pdf.zoomCenteredTo(saved,android.graphics.PointF(pdf.width/2f,pdf.height/2f))
-                                        pdf.jumpTo(page,false)
+                                        pdf.jumpTo(initialPage,false)
                                     }
                                     if(offset.isFinite()&&offset in 0f..1f)pdf.setPositionOffset(offset,false)
+                                    val x=store.readerHorizontalOffset(doc.id)
+                                    if(x.isFinite()&&saved>1.01f)pdf.moveTo(x*pdf.width,pdf.currentYOffset)
                                     pdf.loadPages()
                                     zoom=pdf.zoom
                                     ready=true
@@ -593,10 +596,19 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                             }
                         }
                         .onPageChange { next, _ -> page=next }
-                        .onTap { latestTap(); true }
+                        .linkHandler(DefaultLinkHandler(pdf))
+                        .onTap { latestTap(); false }
                         .onError { latestError("Не удалось открыть PDF. Возможно, файл повреждён или защищён паролем.") }
                         .load()
                 }
+            },
+            onRelease={host ->
+                val pdf=host.pdf
+                if(!pdf.isRecycled&&pdf.pageCount>0) {
+                    store.savePage(doc.id,pdf.currentPage)
+                    store.saveReader(doc.id,pdf.zoom,pdf.positionOffset,pdf.currentXOffset / pdf.width.coerceAtLeast(1))
+                }
+                pdf.recycle()
             },
             update={host -> host.onScrollDirection={latestScroll(it)};host.onInteraction={latestInteraction()}}
         )
@@ -627,9 +639,6 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
                     IconButton(onClick={exporting=true},enabled=ready) {
                         Icon(painterResource(R.drawable.ic_reader_image),"Сохранить как изображение",Modifier.size(20.dp))
                     }
-                    IconButton(onClick={recognizing=true},enabled=ready) {
-                        Icon(painterResource(R.drawable.ic_reader_ocr),"Распознать текст",Modifier.size(20.dp))
-                    }
                     if(embedded) IconButton(onClick=onExpand) {
                         Icon(painterResource(R.drawable.ic_reader_expand),"Раскрыть документ",Modifier.size(20.dp))
                     }
@@ -638,7 +647,6 @@ fun Reader(store: Store, doc: Document, onBack: () -> Unit, onError: (String) ->
         }
     }
     if(exporting) ExportImages(store,doc,page,{exporting=false})
-    if(recognizing) RecognizePage(store,doc,page,{recognizing=false})
 }
 
 private fun fitVisibleContent(pdf:PDFView,page:Int,bounds:ContentBounds) {

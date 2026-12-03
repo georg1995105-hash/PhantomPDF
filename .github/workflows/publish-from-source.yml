@@ -30,7 +30,7 @@ concurrency:
 jobs:
   build-and-publish:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 55
     env:
       VERSION: ${{ inputs.version }}
       VERSION_CODE: ${{ inputs.version_code }}
@@ -60,6 +60,19 @@ jobs:
             grep -B 1 -A 4 'Error:' "$report" || true
           done < <(find app/build -name 'lint-results-debug.txt' -type f)
           exit "$result"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify notes on Android phone emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          script: bash gradlew --console=plain --no-daemon :app:connectedDebugAndroidTest
       - name: Sign and verify APK
         env:
           SIGNING_BUNDLE: ${{ secrets.PHANTOM_PDF_SIGNING_BUNDLE }}
@@ -95,13 +108,15 @@ jobs:
           "$SDKBT/apksigner" verify --verbose --print-certs "$APK"
           "$SDKBT/apksigner" verify --print-certs "$APK" | grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
           "$SDKBT/aapt" dump badging "$APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
-          test "$(stat -c %s "$APK")" -le 67108864
+          test "$(stat -c %s "$APK")" -lt 58766987
+          "$SDKBT/zipalign" -c -P 16 4 "$APK"
+          ! "$SDKBT/aapt" dump permissions "$APK" | grep -F android.permission.CAMERA
           echo "APK=$APK" >> "$GITHUB_ENV"
       - name: Merge verified release candidate into source
         if: github.ref_name != 'source'
         run: |
           set -euo pipefail
-          test "$GITHUB_REF_NAME" = "work/pdf-2.0.2"
+          test "$GITHUB_REF_NAME" = "work/pdf-notes-2.1"
           git fetch origin source
           SOURCE_HEAD=$(git rev-parse origin/source)
           test "$(git merge-base "$GITHUB_SHA" "$SOURCE_HEAD")" = "$SOURCE_HEAD"
