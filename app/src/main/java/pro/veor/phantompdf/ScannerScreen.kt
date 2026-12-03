@@ -53,7 +53,7 @@ import kotlin.math.*
 internal enum class ScanFilter(val label: String) { ORIGINAL("Оригинал"), COLOR("Документ"), GRAY("Ч/Б") }
 internal data class ScanPoint(val x: Float, val y: Float)
 private val fullCorners = listOf(ScanPoint(0f,0f),ScanPoint(1f,0f),ScanPoint(1f,1f),ScanPoint(0f,1f))
-internal data class ScanPage(val file: File, val points: List<ScanPoint>, val filter: ScanFilter = ScanFilter.COLOR, val rotation: Int = 0)
+internal data class ScanPage(val file: File, val points: List<ScanPoint>, val filter: ScanFilter = ScanFilter.COLOR, val rotation: Int = 0, val autoMissing: Boolean = false)
 
 private fun scanCache(context: Context) = File(context.cacheDir,"scanner").apply { mkdirs() }
 private fun Context.activity(): Activity? = when(this) {
@@ -64,7 +64,7 @@ private fun Context.activity(): Activity? = when(this) {
 private fun pageSaver(context:Context) = listSaver<SnapshotStateList<ScanPage>,String>(
     save={list -> list.map{page ->
         (listOf(page.file.name,page.filter.name,page.rotation.toString()) +
-            page.points.flatMap{listOf(it.x.toString(),it.y.toString())}).joinToString("|")
+            page.points.flatMap{listOf(it.x.toString(),it.y.toString())} + page.autoMissing.toString()).joinToString("|")
     }},
     restore={entries ->
         mutableStateListOf<ScanPage>().apply {
@@ -72,10 +72,10 @@ private fun pageSaver(context:Context) = listSaver<SnapshotStateList<ScanPage>,S
             entries.forEach { entry ->
                 runCatching {
                     val fields=entry.split("|")
-                    require(fields.size==11 && UUID.fromString(fields[0].substringBeforeLast('.')).toString()==fields[0].substringBeforeLast('.'))
+                    require(fields.size in 11..12 && UUID.fromString(fields[0].substringBeforeLast('.')).toString()==fields[0].substringBeforeLast('.'))
                     val corners=(0..3).map { ScanPoint(fields[3+it*2].toFloat(),fields[4+it*2].toFloat()) }
                     require(validCorners(corners))
-                    val file=File(scanCache(context),fields[0]);if(file.isFile) add(ScanPage(file,corners,ScanFilter.valueOf(fields[1]),fields[2].toInt()))
+                    val file=File(scanCache(context),fields[0]);if(file.isFile) add(ScanPage(file,corners,ScanFilter.valueOf(fields[1]),fields[2].toInt(),fields.getOrNull(11)?.toBoolean() == true))
                 }
             }
         }
@@ -113,11 +113,11 @@ private fun decodeScan(file: File, max: Int): Bitmap {
 }
 
 // Use a local four-sided contour with independent edge support; leave uncertain crops untouched.
-private fun estimateCorners(bitmap: Bitmap): List<ScanPoint> {
-    val scale=min(1f,192f/max(bitmap.width,bitmap.height))
+private fun estimateCorners(bitmap: Bitmap, detectionSize:Int=320): List<ScanPoint>? {
+    val scale=min(1f,detectionSize.toFloat()/max(bitmap.width,bitmap.height))
     val width=(bitmap.width*scale).roundToInt().coerceAtLeast(1)
     val height=(bitmap.height*scale).roundToInt().coerceAtLeast(1)
-    if(min(width,height)<24)return fullCorners
+    if(min(width,height)<24)return null
     val small=Bitmap.createScaledBitmap(bitmap,width,height,true)
     val pixels=IntArray(width*height);small.getPixels(pixels,0,width,0,0,width,height)
     if(small!==bitmap)small.recycle()
@@ -126,7 +126,7 @@ private fun estimateCorners(bitmap: Bitmap): List<ScanPoint> {
         pixels[i]=(AndroidColor.red(color)*30+AndroidColor.green(color)*59+AndroidColor.blue(color)*11)/100
     }
     val detected=DocumentBoundary.detect(pixels,width,height)?.map { ScanPoint(it.x,it.y) }
-    return detected?.takeIf(::validCorners)?:fullCorners
+    return detected?.takeIf(::validCorners)
 }
 private fun validCorners(q:List<ScanPoint>):Boolean {
     if(q.size!=4) return false
@@ -237,7 +237,12 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
     var error by remember { mutableStateOf<String?>(null) }
     var confirmExit by remember { mutableStateOf(false) }
     var crop by rememberSaveable { mutableStateOf(true) }
-    var liveCamera by rememberSaveable { mutableStateOf(false) }
+    var entryHandled by rememberSaveable { mutableStateOf(false) }
+    val hasCamera=remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
+    var liveCamera by rememberSaveable {
+        mutableStateOf(hasCamera && ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)
+    }
+    var autoCapture by rememberSaveable { mutableStateOf(true) }
     var pendingName by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingFile= { pendingName?.let { File(scanCache(context),it) } }
     var image by remember { mutableStateOf<Bitmap?>(null) }
@@ -254,7 +259,13 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
                 val prepared=withContext(Dispatchers.IO){
                     files.mapNotNull { file ->
                         coroutineContext.ensureActive()
-                        runCatching { val bitmap=decodeScan(file,600);try { ScanPage(file,estimateCorners(bitmap)) }finally{bitmap.recycle()} }.getOrElse { file.delete();null }
+                        runCatching {
+                            val bitmap=decodeScan(file,600)
+                            try {
+                                val corners=estimateCorners(bitmap)
+                                ScanPage(file,corners?:fullCorners,autoMissing=corners==null)
+                            }finally{bitmap.recycle()}
+                        }.getOrElse { file.delete();null }
                     }
                 }
                 if(prepared.size!=files.size) error="Не удалось открыть часть изображений"
@@ -274,6 +285,18 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
     }
     val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
         if(granted)liveCamera=true else error="Доступ к камере не предоставлен. Разрешите его в настройках Android или выберите фотографии из галереи."
+    }
+    fun openCamera(){
+        if(!hasCamera){error="Камера недоступна. Выберите фото из галереи.";return}
+        if(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)liveCamera=true
+        else cameraPermission.launch(Manifest.permission.CAMERA)
+    }
+    // Handle only the first entry, not returns from pickers, rotation or draft editing.
+    LaunchedEffect(Unit){
+        if(!entryHandled){
+            entryHandled=true
+            if(pages.isEmpty()&&hasCamera)openCamera()
+        }
     }
     val gallery=rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if(uris.isNotEmpty()){
@@ -323,6 +346,25 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
     val saveJpeg=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { export(it,"image/jpeg") }
     val savePng=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { export(it,"image/png") }
     val page=pages.getOrNull(selected)
+    fun retryDetection(page:ScanPage){
+        busy=true
+        scope.launch{
+            try{
+                val corners=withContext(Dispatchers.IO){
+                    val bitmap=decodeScan(page.file,800)
+                    try{estimateCorners(bitmap,420)}finally{bitmap.recycle()}
+                }
+                val index=pages.indexOfFirst{it.file==page.file}
+                if(index>=0){
+                    val current=pages[index]
+                    pages[index]=if(corners==null)current.copy(autoMissing=true)
+                        else current.copy(points=corners,autoMissing=false)
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){error="Не удалось определить границы. Поправьте их вручную."}
+            finally{busy=false}
+        }
+    }
     DisposableEffect(image) { val old=image; onDispose { old?.recycle() } }
     LaunchedEffect(page?.file,crop,if(crop)null else page){
         image=null
@@ -340,10 +382,18 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
         }
     }
     if(liveCamera){
-        LiveScannerCamera(onBack={liveCamera=false},onSystemCamera={liveCamera=false;systemCamera()},onCaptured={file->
-            liveCamera=false
-            add(listOf(file))
-        })
+        LiveScannerCamera(
+            auto=autoCapture,
+            onAutoChange={autoCapture=it},
+            pageCount=pages.size,
+            onBack={liveCamera=false;if(pages.isEmpty())onBack()},
+            onSystemCamera={liveCamera=false;systemCamera()},
+            onGallery={liveCamera=false;gallery.launch("image/*")},
+            onCaptured={file->
+                liveCamera=false
+                add(listOf(file))
+            }
+        )
         return
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -353,29 +403,38 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
             Text("${pages.size}/50")
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Button(enabled=!busy&&pages.size<50,onClick={
-                if(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)liveCamera=true
-                else cameraPermission.launch(Manifest.permission.CAMERA)
-            },modifier=Modifier.weight(1f)){Text("Камера")}
+            Button(enabled=!busy&&pages.size<50&&hasCamera,onClick=::openCamera,modifier=Modifier.weight(1f)){
+                Text(if(pages.isEmpty())"Камера" else "Добавить страницу")
+            }
             FilledTonalButton(enabled=!busy&&pages.size<50,onClick={gallery.launch("image/*")},modifier=Modifier.weight(1f)){Text("Из галереи")}
         }
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(page==null){
-            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text("Сфотографируйте документ или выберите изображения")}
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                Text(if(hasCamera) "Сфотографируйте документ или выберите изображения" else "Камера недоступна. Выберите изображения из галереи.")
+            }
         }else{
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                FilterChip(crop,{crop=true},{Text("Границы")},enabled=!busy)
-                FilterChip(!crop,{crop=false},{Text("Результат")},enabled=!busy)
-                if(crop) TextButton(enabled=!busy,onClick={pages[selected]=page.copy(points=fullCorners)}){Text("Сброс")}
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
+                FilterChip(crop,{crop=true},{Text("Границы",maxLines=1)},enabled=!busy,modifier=Modifier.weight(1f))
+                FilterChip(!crop,{crop=false},{Text("Результат",maxLines=1)},enabled=!busy,modifier=Modifier.weight(1f))
+                if(crop){
+                    TextButton(enabled=!busy,onClick={retryDetection(page)},contentPadding=PaddingValues(horizontal=4.dp)){Text("Авто")}
+                    TextButton(enabled=!busy,onClick={pages[selected]=page.copy(points=fullCorners,autoMissing=false)},contentPadding=PaddingValues(horizontal=4.dp)){Text("Сброс")}
+                }
             }
             val bitmap=image
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 if(bitmap!=null){
-                    if(crop) CropPreview(bitmap,page.points,!busy){ q->pages[selected]=pages[selected].copy(points=q)}
+                    if(crop) CropPreview(bitmap,page.points,!busy){ q->pages[selected]=pages[selected].copy(points=q,autoMissing=false)}
                     else Image(bitmap.asImageBitmap(),"Результат",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                 }else if(previewLoading) CircularProgressIndicator() else Text("Предпросмотр недоступен")
             }
-            if(crop) Text("Перетащите четыре угла по краям документа",style=MaterialTheme.typography.bodySmall)
+            if(crop) Text(
+                if(page.autoMissing) "Границы не найдены. Нажмите «Авто» ещё раз или поправьте углы вручную."
+                else "Поправьте углы, если нужно",
+                style=MaterialTheme.typography.bodySmall,
+                color=if(page.autoMissing)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 ScanFilter.entries.forEach{f->FilterChip(page.filter==f,{pages[selected]=page.copy(filter=f);crop=false},{Text(f.label)},enabled=!busy)}
             }

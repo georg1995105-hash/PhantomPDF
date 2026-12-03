@@ -21,6 +21,13 @@ class StoreScreenshotDeviceTest {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val context=instrumentation.targetContext
         val device=UiDevice.getInstance(instrumentation)
+        // Scanner now opens camera immediately; grant its runtime permission on the
+        // test device so a system dialog cannot cover the actual screenshot.
+        if(context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)){
+            device.executeShellCommand("pm grant ${context.packageName} android.permission.CAMERA")
+            assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
+                context.checkSelfPermission(android.Manifest.permission.CAMERA))
+        }
         val output=File(checkNotNull(context.getExternalFilesDir(null)),"store-screenshots").apply { mkdirs() }
         lateinit var store: Store
         lateinit var notes: NotesStore
@@ -85,6 +92,11 @@ class StoreScreenshotDeviceTest {
                 capture("03-pdf-tools")
                 device.pressBack()
                 click("Сканер")
+                assertTrue("Gallery must be available without opening a second screen",
+                    device.wait(Until.hasObject(By.text("Из галереи")),12000))
+                if(context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY))
+                    assertTrue("Scanner must open directly in camera mode",
+                        device.wait(Until.hasObject(By.text("Сканирование")),12000))
                 capture("04-scanner")
                 device.pressBack()
                 click("Заметки")

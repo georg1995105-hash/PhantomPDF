@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.SystemClock
 import android.view.Surface
 import android.view.MotionEvent
+import android.util.Rational
 import androidx.activity.compose.BackHandler
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -13,14 +14,28 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.camera.view.TransformExperimental
+import androidx.camera.view.transform.CoordinateTransform
+import androidx.camera.view.transform.ImageProxyTransformFactory
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -32,14 +47,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.*
 
-private data class CameraQuality(val corners:List<BoundaryPoint>?,val message:String)
+private data class CameraQuality(val corners:List<BoundaryPoint>?,val message:String,val eligible:Boolean=corners!=null)
 
 // Analysis deliberately operates on landscape sensor coordinates: only frame-to-frame
 // motion stability is compared, so no dependency on display orientation or preview crop.
 private fun inspectFrame(image:ImageProxy):CameraQuality{
     val plane=image.planes.firstOrNull()?:return CameraQuality(null,"Кадр недоступен")
     val rect=image.cropRect
-    val factor=min(1f,160f/max(rect.width(),rect.height()))
+    val factor=min(1f,220f/max(rect.width(),rect.height()))
     val width=(rect.width()*factor).roundToInt()
     val height=(rect.height()*factor).roundToInt()
     if(min(width,height)<24)return CameraQuality(null,"Кадр недоступен")
@@ -57,8 +72,8 @@ private fun inspectFrame(image:ImageProxy):CameraQuality{
     }
     val corners=DocumentBoundary.detect(gray,width,height)?:return CameraQuality(null,"Поместите документ целиком в кадр")
     // Do not auto-trigger if detected corners are clipped at the preview boundary.
-    if(corners.any { it.x<.025f||it.x>.975f||it.y<.025f||it.y>.975f })
-        return CameraQuality(null,"Оставьте немного места вокруг документа")
+    if(corners.any { it.x<.008f||it.x>.992f||it.y<.008f||it.y>.992f })
+        return CameraQuality(corners,"Оставьте немного места вокруг документа",false)
     val minX=(corners.minOf{it.x}*width).toInt()
     val maxX=(corners.maxOf{it.x}*width).toInt()
     val minY=(corners.minOf{it.y}*height).toInt()
@@ -81,19 +96,24 @@ private fun inspectFrame(image:ImageProxy):CameraQuality{
             }
         }
     }
-    if(count<40||luma.toDouble()/count<65)return CameraQuality(null,"Добавьте света")
+    if(count<40||luma.toDouble()/count<50)return CameraQuality(corners,"Добавьте света",false)
     // Conservative blur check only when enough text/texture is present. A plain sheet
     // remains manually capturable, and the detector has already confirmed sharp edges.
-    if(edgeCount>count/50&&sharpCount.toDouble()/edgeCount<.23)return CameraQuality(null,"Наведите резкость")
+    if(edgeCount>count/50&&sharpCount.toDouble()/edgeCount<.23)return CameraQuality(corners,"Наведите резкость",false)
     return CameraQuality(corners,"Держите камеру неподвижно")
 }
 
 /** CameraX preview and optional automatic capture; no Google Play services required. */
 @SuppressLint("MissingPermission")
+@androidx.annotation.OptIn(TransformExperimental::class)
 @Composable
 internal fun LiveScannerCamera(
+    auto:Boolean,
+    onAutoChange:(Boolean)->Unit,
+    pageCount:Int,
     onBack:()->Unit,
     onSystemCamera:()->Unit,
+    onGallery:()->Unit,
     onCaptured:(File)->Unit
 ){
     val context=LocalContext.current
@@ -111,8 +131,11 @@ internal fun LiveScannerCamera(
     var busy by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("Подключаем камеру…")}
     var failed by remember{mutableStateOf(false)}
-    var auto by rememberSaveable{mutableStateOf(false)}
     val autoCurrent by rememberUpdatedState(auto)
+    val onAutoChangeCurrent by rememberUpdatedState(onAutoChange)
+    var previewSize by remember { mutableStateOf(IntSize.Zero) }
+    var outline by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var outlineReady by remember { mutableStateOf(false) }
     var torch by remember{mutableStateOf(false)}
     var camera by remember{mutableStateOf<Camera?>(null)}
     var capture by remember{mutableStateOf<ImageCapture?>(null)}
@@ -131,22 +154,30 @@ internal fun LiveScannerCamera(
                 if(active.get()&&file.length()>0)onCapturedCurrent(file)
                 else {
                     file.delete();captured.set(false)
-                    if(active.get()){auto=false;busy=false;status="Не удалось сохранить снимок"}
+                    if(active.get()){onAutoChangeCurrent(false);busy=false;status="Не удалось сохранить снимок"}
                 }
             }
             override fun onError(exception:ImageCaptureException){
                 file.delete();captured.set(false)
-                if(active.get()){auto=false;busy=false;status="Не удалось сделать снимок. Попробуйте ещё раз."}
+                if(active.get()){onAutoChangeCurrent(false);busy=false;status="Не удалось сделать снимок. Попробуйте ещё раз."}
             }
         })
         }catch(_:Exception){
-            file.delete();captured.set(false);auto=false;busy=false;status="Не удалось сделать снимок. Попробуйте ещё раз."
+            file.delete();captured.set(false);onAutoChangeCurrent(false);busy=false;status="Не удалось сделать снимок. Попробуйте ещё раз."
         }
     }
     val currentTakePhoto by rememberUpdatedState(::takePhoto)
-    BackHandler { if(!busy)onBackCurrent() }
-    DisposableEffect(lifecycle,previewView){
+    BackHandler { if(!busy){active.set(false);onBackCurrent()} }
+    DisposableEffect(lifecycle,previewView,previewSize){
+        if(previewSize.width<=0 || previewSize.height<=0)return@DisposableEffect onDispose{}
         active.set(true)
+        val sessionAlive=AtomicBoolean(true)
+        outline=emptyList()
+        outlineReady=false
+        capture=null
+        camera=null
+        analyserReady=false
+        status="Подключаем камеру…"
         val executor=Executors.newSingleThreadExecutor()
         val future=runCatching{ProcessCameraProvider.getInstance(context)}.getOrElse{
             failed=true;status="Не удалось открыть камеру";executor.shutdownNow();return@DisposableEffect onDispose{}
@@ -156,9 +187,16 @@ internal fun LiveScannerCamera(
         var preview:Preview?=null
         var imageCapture:ImageCapture?=null
         future.addListener({
-            if(active.get())try{
+            if(sessionAlive.get()&&active.get())try{
                 val instance=future.get();provider=instance
                 val rotation=previewView.display?.rotation?:Surface.ROTATION_0
+                // The shared FOV makes analysis and PreviewView coordinates correspond.
+                val viewPort=ViewPort.Builder(Rational(previewSize.width,previewSize.height),rotation)
+                    .setScaleType(ViewPort.FIT).build()
+                val transformFactory=ImageProxyTransformFactory().apply {
+                    setUsingCropRect(true)
+                    setUsingRotationDegrees(false)
+                }
                 val viewUseCase=Preview.Builder().setTargetRotation(rotation).build()
                 preview=viewUseCase
                 viewUseCase.setSurfaceProvider(previewView.surfaceProvider)
@@ -172,35 +210,61 @@ internal fun LiveScannerCamera(
                 analyzer.setAnalyzer(executor){image->
                     try{
                         val time=SystemClock.elapsedRealtime()
-                        if(!active.get()||captured.get()||time-lastCheck<280)return@setAnalyzer
+                        if(!sessionAlive.get()||!active.get()||captured.get()||time-lastCheck<220)return@setAnalyzer
                         lastCheck=time
                         val quality=inspectFrame(image)
-                        val points=quality.corners
+                        val points=quality.corners?.takeIf { quality.eligible }
                         val old=baseline
                         if(points==null){baseline=null;stableSince=0;stableFrames=0}
                         else if(old==null||points.zip(old).any{(a,b)->hypot(a.x-b.x,a.y-b.y)>.023f}){
                             baseline=points;stableSince=time;stableFrames=1
                         }else stableFrames++
-                        val ready=points!=null&&time-stableSince>=950&&stableFrames>=3
+                        val ready=points!=null&&time-stableSince>=700&&stableFrames>=3
+                        // Extract transforms while the ImageProxy is still open. Only use
+                        // the mapped outline when PreviewView has a valid output transform.
+                        val imageTransform=quality.corners?.let { runCatching{transformFactory.getOutputTransform(image)}.getOrNull() }
+                        val framePoints=quality.corners?.flatMap{
+                            listOf(it.x*(image.cropRect.width()-1),it.y*(image.cropRect.height()-1))
+                        }?.toFloatArray()
                         main.execute{
-                            if(active.get()&&!captured.get()){
+                            if(sessionAlive.get()&&active.get()&&!captured.get()){
+                                val target=runCatching{previewView.outputTransform}.getOrNull()
+                                val mapped=if(imageTransform!=null&&framePoints!=null&&target!=null)
+                                    runCatching {
+                                        CoordinateTransform(imageTransform,target).mapPoints(framePoints)
+                                        framePoints.toList().chunked(2).map { Offset(it[0],it[1]) }
+                                            .takeIf { q -> q.size==4 && q.all{it.x.isFinite()&&it.y.isFinite()} }
+                                    }.getOrNull() else null
+                                outline=mapped.orEmpty()
+                                outlineReady=ready
                                 status=if(ready)"Документ готов к съёмке" else quality.message
+                                // A missing preview transform must not disable a valid
+                                // stable detection. Analysis and capture share the same FOV.
                                 if(ready&&autoCurrent)currentTakePhoto()
                             }
                         }
                     }catch(_:Exception){
                         baseline=null;stableSince=0;stableFrames=0
-                        main.execute{if(active.get()&&!captured.get())status="Совместите документ с кадром или снимите вручную"}
+                        main.execute{if(sessionAlive.get()&&active.get()&&!captured.get()){
+                            outline=emptyList();outlineReady=false
+                            status="Совместите документ с кадром или снимите вручную"
+                        }}
                     }finally{image.close()}
                 }
                 val selector=if(instance.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA))CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
-                camera=try{instance.bindToLifecycle(lifecycle,selector,viewUseCase,photo,analyzer).also{analyserReady=true}}
+                camera=try{
+                    val group=UseCaseGroup.Builder().setViewPort(viewPort).addUseCase(viewUseCase)
+                        .addUseCase(photo).addUseCase(analyzer).build()
+                    instance.bindToLifecycle(lifecycle,selector,group).also{analyserReady=true}
+                }
                 catch(_:Exception){
                     // Some older cameras cannot support all three use cases simultaneously.
                     instance.unbind(viewUseCase,photo,analyzer)
                     analyzer.clearAnalyzer()
-                    auto=false;analyserReady=false
-                    instance.bindToLifecycle(lifecycle,selector,viewUseCase,photo)
+                    analyserReady=false
+                    val group=UseCaseGroup.Builder().setViewPort(viewPort).addUseCase(viewUseCase)
+                        .addUseCase(photo).build()
+                    instance.bindToLifecycle(lifecycle,selector,group)
                 }
                 capture=photo
                 previewView.setOnTouchListener { view,event ->
@@ -217,6 +281,7 @@ internal fun LiveScannerCamera(
             }catch(_:Exception){failed=true;status="Не удалось открыть камеру"}
         },main)
         onDispose{
+            sessionAlive.set(false)
             active.set(false)
             previewView.setOnTouchListener(null)
             analysis?.clearAnalyzer()
@@ -226,9 +291,10 @@ internal fun LiveScannerCamera(
         }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-        Row(verticalAlignment=Alignment.CenterVertically){
-            TextButton(enabled=!busy,onClick=onBack){Text("‹ Назад")}
-            Text("Сканирование",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+        Row(Modifier.height(56.dp),verticalAlignment=Alignment.CenterVertically){
+            TextButton(enabled=!busy,onClick={active.set(false);onBack()}){Text("‹ Назад")}
+            Text("Сканирование",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+            if(pageCount>0)Text("$pageCount/50",style=MaterialTheme.typography.labelMedium)
             if(camera?.cameraInfo?.hasFlashUnit()==true)
                 TextButton(enabled=!busy,onClick={
                     val next=!torch
@@ -236,18 +302,36 @@ internal fun LiveScannerCamera(
                     torch=next
                 }){Text(if(torch)"Свет: вкл." else "Свет: выкл.")}
         }
-        Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
-            if(failed)Text(status)
-            else AndroidView(factory={previewView},modifier=Modifier.fillMaxSize())
+        Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black).clipToBounds(),contentAlignment=Alignment.Center){
+            if(failed)Text(status,color=Color.White)
+            else {
+                AndroidView(factory={previewView},modifier=Modifier.fillMaxSize().onSizeChanged{previewSize=it})
+                if(outline.size==4)Canvas(Modifier.fillMaxSize()){
+                    val path=Path().apply{
+                        moveTo(outline[0].x,outline[0].y)
+                        outline.drop(1).forEach{lineTo(it.x,it.y)}
+                        close()
+                    }
+                    val accent=if(outlineReady)Color(0xff34d399) else Color(0xff8dccff)
+                    drawPath(path,accent.copy(alpha=.13f))
+                    drawPath(path,accent,style=Stroke(width=2.5.dp.toPx()))
+                    outline.forEach{drawCircle(accent,radius=4.dp.toPx(),center=it)}
+                }
+            }
             if(busy)CircularProgressIndicator()
         }
-        Text(status,style=MaterialTheme.typography.bodyMedium)
-        if(!failed)Text("Коснитесь документа для фокусировки",style=MaterialTheme.typography.bodySmall)
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Text("Автоматическая съёмка",Modifier.weight(1f))
-            Switch(checked=auto,onCheckedChange={auto=it},enabled=!busy&&analyserReady)
+        // Reserve two lines so changing the status never resizes/rebinds the live preview.
+        Box(Modifier.fillMaxWidth().height(46.dp),contentAlignment=Alignment.CenterStart){
+            Text(status,style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
-        Button(enabled=!busy&&capture!=null,onClick={takePhoto()},modifier=Modifier.fillMaxWidth()){Text("Сделать снимок")}
-        TextButton(enabled=!busy,onClick=onSystemCamera,modifier=Modifier.fillMaxWidth()){Text("Открыть системную камеру")}
+        if(!failed)Row(verticalAlignment=Alignment.CenterVertically){
+            Text(if(auto) "Автосъёмка" else "Ручная съёмка",Modifier.weight(1f))
+            Switch(checked=auto,onCheckedChange=onAutoChange,enabled=!busy&&analyserReady)
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FilledTonalButton(enabled=!busy,onClick={active.set(false);onGallery()},modifier=Modifier.weight(1f)){Text("Из галереи")}
+            Button(enabled=!busy&&capture!=null,onClick={takePhoto()},modifier=Modifier.weight(1f)){Text("Снять")}
+        }
+        if(failed)TextButton(enabled=!busy,onClick={active.set(false);onSystemCamera()},modifier=Modifier.fillMaxWidth()){Text("Системная камера")}
     }
 }

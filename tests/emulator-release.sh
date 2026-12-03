@@ -60,3 +60,12 @@ adb shell am start -W -n pro.veor.phantompdf/.MainActivity
 sleep 3
 adb shell pidof pro.veor.phantompdf
 echo "PASS: signed 2.1.2 -> $VERSION upgrade and startup on Android 17"
+
+if [[ -n "${RUSTORE_CANDIDATE:-}" ]]; then
+  install_checked "$RUSTORE_CANDIDATE"
+  adb shell dumpsys package pro.veor.phantompdf | grep -F "versionCode=${VERSION_CODE} "
+  adb shell am start -W -n pro.veor.phantompdf/.MainActivity
+  sleep 3
+  adb shell pidof pro.veor.phantompdf
+  echo "PASS: signed RuStore variant startup"
+fi

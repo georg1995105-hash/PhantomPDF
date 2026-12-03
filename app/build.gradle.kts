@@ -12,8 +12,8 @@ android {
         applicationId = "pro.veor.phantompdf"
         minSdk = 23
         targetSdk = 36
-        versionCode = 13
-        versionName = "3.0.0"
+        versionCode = 14
+        versionName = "3.0.1"
         buildConfigField("boolean", "RUSTORE_BUILD", rustoreBuild.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

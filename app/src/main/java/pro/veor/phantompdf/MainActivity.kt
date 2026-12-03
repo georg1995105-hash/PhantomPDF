@@ -269,7 +269,10 @@ class MainActivity : ComponentActivity() {
             )
             MaterialTheme(colorScheme = scheme) {
                 Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) {
-                    PhantomApp(store,incoming,{ incoming=emptyList() },::setReaderFullscreen, incomingNotes.firstOrNull(), { item -> incomingNotes=incomingNotes.dropWhile { it === item } })
+                    val updates=remember { UpdateRequests() }
+                    CompositionLocalProvider(LocalUpdateRequests provides updates) {
+                        PhantomApp(store,incoming,{ incoming=emptyList() },::setReaderFullscreen, incomingNotes.firstOrNull(), { item -> incomingNotes=incomingNotes.dropWhile { it === item } })
+                    }
                 }
             }
         }
@@ -333,7 +336,10 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
     var passwordError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val notes = remember { NotesStore(context.applicationContext) }
-    if(!BuildConfig.RUSTORE_BUILD) UpdateControls(showTrigger = false)
+    if(!BuildConfig.RUSTORE_BUILD) UpdateControls(
+        showTrigger = false,
+        automaticPromptAllowed = current == null && !scannerOpen && !toolsOpen && !notesOpen && !busy && lockedUri == null
+    )
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     var sharedNoteId by rememberSaveable { mutableStateOf<String?>(null) }

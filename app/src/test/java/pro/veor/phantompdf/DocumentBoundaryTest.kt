@@ -34,6 +34,52 @@ class DocumentBoundaryTest {
         }
     }
 
+    /** Camera-like scenes: the paper and desk have overlapping luminance ranges,
+     * and dark text / cast shadows cross the page. Global thresholding cannot isolate it. */
+    private fun difficultPhoto(w:Int,h:Int,quad:List<Pair<Int,Int>>,seed:Int,contrast:Int=11):IntArray {
+        val random=Random(seed)
+        return IntArray(w*h){i->
+            val x=i%w;val y=i/w
+            val inside=quad.indices.all { n ->
+                val (ax,ay)=quad[n];val (bx,by)=quad[(n+1)%4]
+                (bx-ax)*(y-ay)-(by-ay)*(x-ax)>=0
+            }
+            val lighting=165+x*36/w-y*24/h
+            val shadow=if(x+y/2>w*.68) 25 else 0
+            // Simulated printed text with varying row lengths, and textured desk.
+            val inset=quad.indices.all { n ->
+                val (ax,ay)=quad[n];val (bx,by)=quad[(n+1)%4]
+                val length=kotlin.math.hypot((bx-ax).toFloat(),(by-ay).toFloat())
+                ((bx-ax)*(y-ay)-(by-ay)*(x-ax))/length>10f
+            }
+            val row=(y in h/4..h*3/4 && y%9 in 0..1 && x%13<10 && x<w*3/4)
+            val texture=if(inside)0 else ((x*5+y*3)%13)-6
+            (lighting-shadow+texture+if(inside)contrast-(if(inset&&row)90 else 0) else 0)
+                .plus(random.nextInt(-4,5)).coerceIn(0,255)
+        }
+    }
+
+    private fun assertDetected(w:Int,h:Int,quad:List<Pair<Int,Int>>,contrast:Int,seed:Int,tolerance:Float=.065f) {
+        val result=DocumentBoundary.detect(difficultPhoto(w,h,quad,seed,contrast),w,h)
+        assertNotNull("Failed to locate document with contrast $contrast",result)
+        result!!.zip(quad).forEach { (p,c) ->
+            assertTrue("x expected ${c.first.toFloat()/(w-1)}, got $p",abs(p.x-c.first.toFloat()/(w-1))<tolerance)
+            assertTrue("y expected ${c.second.toFloat()/(h-1)}, got $p",abs(p.y-c.second.toFloat()/(h-1))<tolerance)
+        }
+    }
+
+    @Test fun detectsLightPaperOnLightDeskWithCastShadow(){
+        assertDetected(180,240,listOf(23 to 25,148 to 18,162 to 210,17 to 222),19,21)
+    }
+
+    @Test fun detectsPageFillingMostOfFrame(){
+        assertDetected(180,240,listOf(4 to 8,172 to 4,175 to 232,5 to 235),35,29)
+    }
+
+    @Test fun detectsStrongPerspectiveWithoutRectangularBoundingBox(){
+        assertDetected(180,240,listOf(59 to 20,136 to 45,169 to 211,14 to 220),24,18)
+    }
+
     @Test fun rejectsUniformFrame(){
         assertNull(DocumentBoundary.detect(IntArray(width*height){110},width,height))
     }
