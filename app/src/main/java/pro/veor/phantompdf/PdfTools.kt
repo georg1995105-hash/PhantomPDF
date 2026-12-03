@@ -13,7 +13,6 @@ import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
-import com.tom_roush.pdfbox.rendering.PDFRenderer
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import java.io.File
@@ -95,13 +94,18 @@ class PdfTools(private val context: Context) {
         }
     }
 
-    fun pagePreview(source: Uri, password: String, page: Int): Bitmap = read(source, password) { document ->
-        requireAssemble(document)
-        require(page in 1..document.numberOfPages)
-        val box = document.getPage(page - 1).cropBox
-        require(box.width > 0 && box.height > 0 && box.width.isFinite() && box.height.isFinite())
-        val scale = (1200f / maxOf(box.width, box.height)).coerceAtMost(2f)
-        PDFRenderer(document).renderImage(page - 1, scale)
+    fun pagePreview(source: Uri, password: String, page: Int): Bitmap {
+        // Use the native PDFium platform renderer, not PDFBox's optional JPX codec.
+        val temp = staged { output ->
+            read(source, password) { document ->
+                requireAssemble(document)
+                require(page in 1..document.numberOfPages)
+                document.isAllSecurityToBeRemoved = true
+                document.save(output)
+            }
+        }
+        return try { PdfPreviewSession(temp).use { it.render(page - 1, 1200) } }
+        finally { temp.delete() }
     }
 
     /** Draw visible vector ink on the page. This is not a digital signature. */

@@ -22,10 +22,10 @@ jobs:
           set +e
           bash gradlew --console=plain --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1
           result=$?
-          grep -E '^e: |^w: |FAILURE:|^\* What went wrong:|Could not |error:|Lint found' "$RUNNER_TEMP/build.log" | tail -n 70 || true
+          grep -E '^e: |^w: |FAILURE:|^\* What went wrong:|Could not |ERROR:|Missing class|error:|Lint found' "$RUNNER_TEMP/build.log" | tail -n 70 || true
           tail -n 70 "$RUNNER_TEMP/build.log"
           if [ "$result" -ne 0 ]; then
-            summary=$(grep -E '^e: |^\* What went wrong:|^> |error:|Lint found' "$RUNNER_TEMP/build.log" | tail -n 12 | cut -c1-400 | tr '\n' ' ')
+            summary=$(grep -E '^e: |^\* What went wrong:|^> |ERROR:|Missing class|error:|Lint found' "$RUNNER_TEMP/build.log" | tail -n 12 | cut -c1-400 | tr '\n' ' ')
             echo "::error::$summary"
           fi
           exit "$result"
