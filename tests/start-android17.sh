@@ -49,9 +49,17 @@ for i in $(seq 1 150); do
   if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] &&
      timeout 10 adb shell cmd package list packages >/dev/null 2>&1 &&
      timeout 10 adb shell service check input 2>/dev/null | grep -q ': found'; then
-     READY=$((READY+1))
-     if (( READY >= 3 )); then break; fi
-  else READY=0
+    if [ -n "$PID" ] && [ "$PID" = "$LAST_PID" ]; then
+      READY=$((READY+1))
+    else
+      READY=1
+    fi
+    LAST_PID="$PID"
+    echo "Android system_server $PID stable check $READY/10"
+    if (( READY >= 10 )); then break; fi
+  else
+    READY=0
+    LAST_PID=""
   fi
   kill -0 "$EMU_PID"
   sleep 3
