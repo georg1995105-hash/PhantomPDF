@@ -21,9 +21,13 @@ if [ ! -f "$ANDROID_AVD_HOME/phantom37.ini" ]; then
   if [ -f "$LEGACY" ]; then cp "$LEGACY" "$ANDROID_AVD_HOME/phantom37.ini"; fi
 fi
 test -f "$ANDROID_AVD_HOME/phantom37.ini"
+CONFIG="$ANDROID_AVD_HOME/phantom37.avd/config.ini"
+test -f "$CONFIG"
+sed -i '/^disk.dataPartition.size=/d' "$CONFIG"
+printf '\ndisk.dataPartition.size=8192M\n' >> "$CONFIG"
 "$SDK/emulator/emulator" -list-avds | grep -Fx phantom37
 adb start-server
-"$SDK/emulator/emulator" -avd phantom37 -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -camera-front none -no-metrics -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+"$SDK/emulator/emulator" -avd phantom37 -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -camera-front none -no-metrics -memory 4096 -partition-size 8192 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 EMU_PID=$!
 cleanup() {
   RESULT=$?
@@ -57,4 +61,7 @@ for i in $(seq 1 10); do
 done
 adb shell getprop ro.build.version.sdk
 adb shell getprop ro.build.version.release
+adb shell df -h /data
+FREE_KB=$(adb shell df -k /data | tail -1 | awk '{print $4}' | tr -d '\r')
+test "$FREE_KB" -ge 1048576
 bash tests/emulator-release.sh
