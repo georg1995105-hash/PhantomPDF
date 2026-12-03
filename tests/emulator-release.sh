@@ -28,6 +28,19 @@ adb shell am force-stop pro.veor.phantompdf
 run_tests tablet
 adb shell wm size reset
 adb shell wm density reset
+if [[ "${CAPTURE_STORE_SCREENSHOTS:-0}" == 1 ]]; then
+  adb shell wm size 1080x1920
+  adb shell wm density 360
+  adb shell am force-stop pro.veor.phantompdf
+  timeout 240 adb shell am instrument -w -r -e class pro.veor.phantompdf.StoreScreenshotDeviceTest -e storeScreenshots true pro.veor.phantompdf.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/store-screenshots.log" 2>&1
+  cat "$RUNNER_TEMP/store-screenshots.log"
+  grep -E 'OK \(1 test\)' "$RUNNER_TEMP/store-screenshots.log"
+  mkdir -p "$RUNNER_TEMP/store-screenshots"
+  adb pull /sdcard/Android/data/pro.veor.phantompdf/files/store-screenshots/. "$RUNNER_TEMP/store-screenshots/"
+  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' | wc -l)" -ge 3
+  adb shell wm size reset
+  adb shell wm density reset
+fi
 if [[ "${SKIP_SIGNED_UPGRADE:-0}" == 1 ]]; then
   echo "PASS: Android 17 phone and tablet instrumentation"
   exit 0

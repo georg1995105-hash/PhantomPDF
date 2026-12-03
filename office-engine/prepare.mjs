@@ -20,19 +20,23 @@ async function copyPackage(name, dest) {
   }
 }
 await copyPackage('ooxml', output);
-const odf = join(output, 'odf');
-await copyPackage('ooxml-opendocument', odf);
-// Browser modules resolve a fixed, same-package companion without an inline import map.
-// In 0.91.1 one generated JS file contains this bare module specifier; fail on change.
-let rewrites=0;
-for (const f of await readdir(odf)) {
-  if (!/\.(mjs|js)$/.test(f)) continue;
-  const target=join(odf,f);
-  const code=await readFile(target,'utf8');
-  if (code.includes('"@silurus/ooxml/internal/companion"')) {
-    const replaced=code.replaceAll('"@silurus/ooxml/internal/companion"','"../internal-companion.mjs"');
-    await writeFile(target,replaced,'utf8');
-    rewrites++;
+async function copyCompanion(packageName, folder) {
+  const dest = join(output, folder);
+  await copyPackage(packageName, dest);
+  // Resolve one pinned bare companion specifier to its bundled, same-origin path.
+  // No runtime import maps, CDN imports, or inline scripts.
+  let rewrites=0;
+  for (const f of await readdir(dest)) {
+    if (!/\.(mjs|js)$/.test(f)) continue;
+    const target=join(dest,f);
+    const code=await readFile(target,'utf8');
+    if (code.includes('"@silurus/ooxml/internal/companion"')) {
+      const replaced=code.replaceAll('"@silurus/ooxml/internal/companion"','"../internal-companion.mjs"');
+      await writeFile(target,replaced,'utf8');
+      rewrites++;
+    }
   }
+  if (rewrites !== 1) throw new Error('Unexpected companion dependency structure: '+packageName);
 }
-if (rewrites !== 1) throw new Error('Unexpected companion dependency structure');
+await copyCompanion('ooxml-opendocument', 'odf');
+await copyCompanion('ooxml-legacy-office', 'legacy');

@@ -1,1 +1,1 @@
-{"name":"pdf-pro-office-engine","version":"1.0.0","private":true,"type":"module","dependencies":{"@silurus/ooxml":"0.91.1","@silurus/ooxml-opendocument":"0.91.1"}}
+{"name":"pdf-pro-office-engine","version":"1.0.0","private":true,"type":"module","dependencies":{"@silurus/ooxml":"0.91.1","@silurus/ooxml-opendocument":"0.91.1","@silurus/ooxml-legacy-office":"0.91.1"}}

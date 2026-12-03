@@ -6,6 +6,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 internal const val OFFICE_FILE_LIMIT = 32L * 1024 * 1024
+internal const val LEGACY_OFFICE_FILE_LIMIT = 16L * 1024 * 1024
 internal const val OFFICE_ENTRY_LIMIT = 32L * 1024 * 1024
 internal const val OFFICE_INFLATED_LIMIT = 96L * 1024 * 1024
 internal const val OFFICE_ENTRY_COUNT_LIMIT = 4096
@@ -22,7 +23,10 @@ private val officeMimeMap = linkedMapOf(
     "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx",
     "application/vnd.oasis.opendocument.text" to "odt",
     "application/vnd.oasis.opendocument.spreadsheet" to "ods",
-    "application/vnd.oasis.opendocument.presentation" to "odp"
+    "application/vnd.oasis.opendocument.presentation" to "odp",
+    "application/msword" to "doc",
+    "application/vnd.ms-excel" to "xls",
+    "application/vnd.ms-powerpoint" to "ppt"
 )
 internal val officeMimeTypes get() = officeMimeMap.keys.toTypedArray()
 
@@ -34,6 +38,24 @@ internal val officeMimeTypes get() = officeMimeMap.keys.toTypedArray()
 internal fun validateOfficeArchive(file: File, format: String) {
     require(format in officeMimeMap.values && file.isFile && file.length() in 1..OFFICE_FILE_LIMIT) {
         "Неподдерживаемый формат или слишком большой документ"
+    }
+    if (format in setOf("doc","xls","ppt")) {
+        // CFB-only Office 97–2003; earlier binary formats are unsupported.
+        require(file.length() in 1024L..LEGACY_OFFICE_FILE_LIMIT) { "Слишком большой или повреждённый старый документ" }
+        val header=ByteArray(512)
+        java.io.DataInputStream(file.inputStream()).use { it.readFully(header) }
+        val signature=byteArrayOf(0xd0.toByte(),0xcf.toByte(),0x11,0xe0.toByte(),0xa1.toByte(),0xb1.toByte(),0x1a,0xe1.toByte())
+        require(header.copyOfRange(0,8).contentEquals(signature)) { "Неверный старый формат Office" }
+        val b=java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val version=b.getShort(26).toInt() and 0xffff
+        val sectorShift=b.getShort(30).toInt() and 0xffff
+        require((b.getShort(28).toInt() and 0xffff)==0xfffe &&
+            ((version==3 && sectorShift==9)||(version==4 && sectorShift==12)) &&
+            (b.getShort(32).toInt() and 0xffff)==6 &&
+            file.length()%(1L shl sectorShift)==0L) { "Некорректная структура старого документа Office" }
+        // Chromium Worker + upstream bounded CFB parser validates stream graph and
+        // rejects encrypted or unsupported content. No extraction or macros.
+        return
     }
     ZipFile(file).use { zip ->
         val names = HashSet<String>()

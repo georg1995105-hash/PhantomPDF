@@ -1,0 +1,88 @@
+package pro.veor.phantompdf
+
+import android.net.Uri
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/** Screenshots of real app UI and synthetic, clearly fictional documents only. */
+@RunWith(AndroidJUnit4::class)
+class StoreScreenshotDeviceTest {
+    @Test fun captureActualStoreScreens() {
+        if (InstrumentationRegistry.getArguments().getString("storeScreenshots") != "true") return
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val context=instrumentation.targetContext
+        val device=UiDevice.getInstance(instrumentation)
+        val output=File(checkNotNull(context.getExternalFilesDir(null)),"store-screenshots").apply { mkdirs() }
+        lateinit var store: Store
+        lateinit var notes: NotesStore
+        instrumentation.runOnMainSync {
+            store=Store(context)
+            notes=NotesStore(context)
+            store.setThemeMode("navy")
+        }
+        val docs=mutableListOf<Document>()
+        val noteIds=mutableListOf<String>()
+        val fixtures = listOf(
+            "План проекта.pdf" to "ПЛАН ПРОЕКТА\n\n01. Подготовка материалов\n02. Анализ требований\n03. Разработка\n04. Проверка результата\n\nСроки и задачи\nУточнить документы и согласовать следующий этап.",
+            "Отчёт за месяц.pdf" to "ОТЧЁТ ЗА МЕСЯЦ\n\nИтоги работы\nПодготовлены документы и обработаны материалы.\n\nСледующий этап\nСистематизация информации.",
+            "Инструкция.pdf" to "ИНСТРУКЦИЯ\n\n1. Откройте документ.\n2. Ознакомьтесь с содержанием.\n3. Сохраните нужные страницы."
+        )
+        try {
+            fixtures.forEach { (name, text) ->
+                val temp=File(context.cacheDir,name)
+                writeNotePdf(temp,text)
+                val doc=runBlocking { store.import(Uri.fromFile(temp)) }
+                docs+=doc
+                instrumentation.runOnMainSync { store.upsert(doc) }
+                temp.delete()
+            }
+            instrumentation.runOnMainSync {
+                val samples=listOf("План на неделю\nПроверить документы и сохранить важные файлы.", "Список задач\nСобрать материалы. Подготовить отчёт.")
+                samples.forEach { value -> val note=Note(text=value); notes.save(note); noteIds+=note.id }
+            }
+            fun click(text:String) {
+                val node=device.wait(Until.findObject(By.text(text)),12000)
+                assertNotNull("Missing screen element: $text",node)
+                node.click()
+                device.waitForIdle()
+                Thread.sleep(600)
+            }
+            fun capture(name:String) {
+                device.waitForIdle()
+                assertTrue("Screenshot failed: $name", device.takeScreenshot(File(output,name+".png")))
+            }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                assertTrue(device.wait(Until.hasObject(By.text("План проекта.pdf")),12000))
+                capture("01-library")
+                click("План проекта.pdf")
+                Thread.sleep(1500)
+                capture("02-reader")
+                device.pressBack()
+                click("PDF-инструменты")
+                capture("03-pdf-tools")
+                device.pressBack()
+                click("Сканер")
+                capture("04-scanner")
+                device.pressBack()
+                click("Заметки")
+                capture("05-notes")
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                val current=Store(context)
+                docs.forEach { doc -> current.documents.firstOrNull{it.id==doc.id}?.let(current::remove) }
+                val currentNotes=NotesStore(context)
+                noteIds.forEach(currentNotes::delete)
+            }
+        }
+    }
+}

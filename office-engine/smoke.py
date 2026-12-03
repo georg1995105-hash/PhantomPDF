@@ -45,7 +45,13 @@ origin=f'http://127.0.0.1:{server.server_port}'
 with sync_playwright() as p:
  browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH'),args=['--no-sandbox'])
  failed=False
- for ext in ['docx','xlsx','pptx','odt','ods','odp']:
+ formats=['docx','xlsx','pptx','odt','ods','odp']
+ legacy_directory=os.environ.get('LEGACY_OFFICE_FIXTURES')
+ if legacy_directory:
+  for ext,name in [('doc','SampleDoc.doc'),('xls','Simple.xls'),('ppt','pictures.ppt')]:
+   shutil.copyfile(Path(legacy_directory)/name,cwd/f'demo.{ext}')
+   formats.append(ext)
+ for ext in formats:
   shutil.copyfile(cwd/f'demo.{ext}',root/'office/document.bin')
   ctx=browser.new_context(viewport={'width':412,'height':800})
   page=ctx.new_page(); errors=[]; requests=[]

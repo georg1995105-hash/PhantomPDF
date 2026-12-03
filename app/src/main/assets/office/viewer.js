@@ -23,6 +23,7 @@ try {
     onPartFailure: () => { warning.hidden = false; },
   };
   switch (format) {
+    case 'doc':
     case 'odt':
     case 'docx': {
       const {DocxScrollViewer} = await import('./vendor/docx.mjs');
@@ -30,9 +31,14 @@ try {
         const {odt} = await import('./vendor/odf/odt.mjs');
         options.odt=odt;
       }
+      if (format === 'doc') {
+        const {createLegacyDoc} = await import('./vendor/legacy/doc.mjs');
+        options.legacyDoc=createLegacyDoc({maxInputBytes:16*1024*1024});
+      }
       viewer = new DocxScrollViewer(host, options);
       break;
     }
+    case 'xls':
     case 'ods':
     case 'xlsx': {
       const {XlsxViewer} = await import('./vendor/xlsx.mjs');
@@ -40,16 +46,25 @@ try {
         const {ods} = await import('./vendor/odf/ods.mjs');
         options.ods=ods;
       }
+      if (format === 'xls') {
+        const {createLegacyXls} = await import('./vendor/legacy/xls.mjs');
+        options.legacyXls=createLegacyXls({maxInputBytes:16*1024*1024});
+      }
       viewer = new XlsxViewer(host, {...options, showZoomSlider: true,
         xlsxWorksheetLimits: {maxRows:100000,maxCells:500000,maxOwnedUtf8Bytes:64*1024*1024,maxJsonBytes:64*1024*1024}});
       break;
     }
+    case 'ppt':
     case 'odp':
     case 'pptx': {
       const {PptxScrollViewer} = await import('./vendor/pptx.mjs');
       if (format === 'odp') {
         const {odp} = await import('./vendor/odf/odp.mjs');
         options.odp=odp;
+      }
+      if (format === 'ppt') {
+        const {createLegacyPpt} = await import('./vendor/legacy/ppt.mjs');
+        options.legacyPpt=createLegacyPpt({maxInputBytes:16*1024*1024});
       }
       viewer = new PptxScrollViewer(host, options);
       break;
@@ -64,7 +79,10 @@ try {
   await viewer.load(data);
   status.hidden = true;
   controls.hidden = false;
-  if (['odt','ods','odp'].includes(format)) {
+  if (['doc','xls','ppt'].includes(format)) {
+    warning.hidden = false;
+    warning.textContent = 'Предварительный просмотр Office 97–2003: поддерживаются не все элементы оформления.';
+  } else if (['odt','ods','odp'].includes(format)) {
     warning.hidden = false;
     warning.textContent = 'Предварительный просмотр OpenDocument: сложное оформление может отличаться.';
   }

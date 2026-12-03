@@ -586,10 +586,10 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 OutlinedTextField(folder,{folder=it.take(80)},singleLine=true,label={Text("Название папки")},supportingText={Text("Оставьте пустым, чтобы убрать из папки")})
                 existing.forEach { item -> TextButton(onClick={folder=item}){Text(item)} }
             }
-        },confirmButton={TextButton(onClick={store.upsert(d.copy(folder=folder.trim()));moveToFolder=null}){Text("Сохранить")}},
+        },confirmButton={TextButton(onClick={store.documents.firstOrNull{it.id==d.id}?.let{store.upsert(it.copy(folder=folder.trim()))};moveToFolder=null}){Text("Сохранить")}},
           dismissButton={TextButton(onClick={moveToFolder=null}){Text("Отмена")}})
     }
-    rename?.let { d -> RenameDocument(d,{rename=null},{name -> store.upsert(d.copy(name=name));rename=null}) }
+    rename?.let { d -> RenameDocument(d,{rename=null},{name -> store.documents.firstOrNull{it.id==d.id}?.let{store.upsert(it.copy(name=name))};rename=null}) }
     delete?.let { d -> AlertDialog(onDismissRequest={delete=null},title={Text("Удалить из приложения?")},text={Text("Локальная копия будет удалена. После подтверждения можно отменить действие.")},confirmButton={TextButton(onClick={delete=null;confirmDelete(d)}){Text("Удалить")}},dismissButton={TextButton(onClick={delete=null}){Text("Отмена")}}) }
 }
 
