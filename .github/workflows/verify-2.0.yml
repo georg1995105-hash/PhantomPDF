@@ -1,0 +1,22 @@
+name: Verify PDF development
+
+# Dispatch entrypoint only; the real verification workflow is in source.
+on:
+  workflow_dispatch:
+    inputs:
+      screenshots_only:
+        description: Generate market screenshots without rebuilding or releasing the signed APK
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+jobs:
+  require-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Reject verification of release-only branch
+        run: |
+          echo "::error::Select the source branch or a candidate branch; main stores published APKs and has no Gradle project."
+          exit 1
