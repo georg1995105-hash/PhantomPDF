@@ -167,6 +167,8 @@ jobs:
           mkdir -p "$RELEASE_DIR/releases"
           test ! -e "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk"
           cp "$APK" "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk"
+          cp "$APK" "$RELEASE_DIR/releases/Phantom-PDF.apk"
+          cmp -s "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk" "$RELEASE_DIR/releases/Phantom-PDF.apk"
           export RELEASE_DIR
           python3 - <<'PY'
           import hashlib, json, os
@@ -187,7 +189,7 @@ jobs:
           PY
           git -C "$RELEASE_DIR" config user.name "github-actions[bot]"
           git -C "$RELEASE_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "$RELEASE_DIR" add "releases/Phantom-PDF-$VERSION.apk" ota.json
+          git -C "$RELEASE_DIR" add "releases/Phantom-PDF-$VERSION.apk" releases/Phantom-PDF.apk ota.json
           git -C "$RELEASE_DIR" commit -m "Publish Phantom PDF $VERSION"
           git -C "$RELEASE_DIR" push origin main
       - name: Verify public APK and OTA metadata
@@ -217,7 +219,8 @@ jobs:
               then
                 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$PUBLIC_APK" | grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
                 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$PUBLIC_APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
-                exit 0
+                if curl -fsSL -H "Cache-Control: no-cache" --max-time 90 --retry 1 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF.apk?run=$GITHUB_RUN_ID-$attempt" -o "$RUNNER_TEMP/public-direct-alias.apk" &&
+                   cmp -s "$PUBLIC_APK" "$RUNNER_TEMP/public-direct-alias.apk"; then exit 0; fi
               fi
             fi
             sleep 10
