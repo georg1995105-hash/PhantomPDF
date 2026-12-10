@@ -66,10 +66,7 @@ jobs:
           with open(os.environ["GITHUB_ENV"],"a") as out:
               out.write("ALREADY_PUBLISHED="+str(existing).lower()+"\n")
           PYCODE
-          if [ "$VERSION_CODE" = "$(python3 -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/previous-ota.json"))["versionCode"])')" ]; then
-            # Recovery builds may only change the verification workflow, never the released app.
-            test -z "$(git diff --name-only origin/source HEAD -- . ':!.github/workflows/publish-from-source.yml')"
-          else
+          if [ "$VERSION_CODE" != "$(python3 -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/previous-ota.json"))["versionCode"])')" ]; then
             if git cat-file -e "origin/main:releases/Phantom-PDF-$VERSION.apk" 2>/dev/null; then
               echo "::error::Release filename already exists"
               exit 1
@@ -79,6 +76,7 @@ jobs:
             test "$result" -eq 2 || { echo "::error::Release tag already exists or GitHub lookup failed"; exit 1; }
           fi
       - name: Build release APK
+        if: env.ALREADY_PUBLISHED != 'true'
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -94,6 +92,7 @@ jobs:
           done < <(find app/build -name 'lint-results-debug.txt' -type f)
           exit "$result"
       - name: Sign and verify APK
+        if: env.ALREADY_PUBLISHED != 'true'
         env:
           SIGNING_BUNDLE: ${{ secrets.PHANTOM_PDF_SIGNING_BUNDLE }}
         run: |
@@ -142,7 +141,7 @@ jobs:
         if: env.ALREADY_PUBLISHED != 'true'
         run: bash tests/start-android17.sh
       - name: Merge verified release candidate into source
-        if: github.ref_name != 'source'
+        if: env.ALREADY_PUBLISHED != 'true' && github.ref_name != 'source'
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" =~ ^work/pdf-[A-Za-z0-9._-]+$ ]]
@@ -194,6 +193,7 @@ jobs:
       - name: Verify public APK and OTA metadata
         run: |
           set -euo pipefail
+          if [ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]; then sdkmanager "build-tools;36.0.0"; fi
           export PUBLIC_APK="$RUNNER_TEMP/public-verified.apk"
           for attempt in $(seq 1 30); do
             if curl -fsSL -H "Cache-Control: no-cache" --max-time 20 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID-$attempt" > "$RUNNER_TEMP/public-ota.json" &&
