@@ -6,17 +6,14 @@ on:
       version:
         description: Version name, for example 1.0.3
         required: true
-        default: "1.0.3"
         type: string
       version_code:
         description: Android versionCode
         required: true
-        default: "4"
         type: string
       notes:
         description: Release notes shown by the in-app updater
         required: true
-        default: "Надёжное выделение и копирование текста прямо в PDF, поиск, поддержка Android 6+ и улучшенная адаптация для телефона и планшета."
         type: string
 
 permissions:
@@ -48,6 +45,9 @@ jobs:
       - name: Determine whether this version is already published
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "source" || "$GITHUB_REF_NAME" =~ ^work/pdf-[A-Za-z0-9._-]+$ ]] || { echo "::error::Select source or a verified work/pdf-* candidate"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           git fetch origin main source
           git show origin/main:ota.json > "$RUNNER_TEMP/previous-ota.json"
           python3 - <<'PYCODE'
@@ -59,12 +59,24 @@ jobs:
           existing=requested == m["versionCode"]
           if existing:
               assert m["versionName"] == os.environ["VERSION"], "Version name mismatch"
+          else:
+              current=tuple(map(int,m["versionName"].split(".")))
+              target=tuple(map(int,os.environ["VERSION"].split(".")))
+              assert target > current, "Refusing non-increasing version name"
           with open(os.environ["GITHUB_ENV"],"a") as out:
               out.write("ALREADY_PUBLISHED="+str(existing).lower()+"\n")
           PYCODE
           if [ "$VERSION_CODE" = "$(python3 -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/previous-ota.json"))["versionCode"])')" ]; then
             # Recovery builds may only change the verification workflow, never the released app.
             test -z "$(git diff --name-only origin/source HEAD -- . ':!.github/workflows/publish-from-source.yml')"
+          else
+            if git cat-file -e "origin/main:releases/Phantom-PDF-$VERSION.apk" 2>/dev/null; then
+              echo "::error::Release filename already exists"
+              exit 1
+            fi
+            result=0
+            git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null || result=$?
+            test "$result" -eq 2 || { echo "::error::Release tag already exists or GitHub lookup failed"; exit 1; }
           fi
       - name: Build release APK
         run: |
@@ -154,6 +166,7 @@ jobs:
           assert int(os.environ["VERSION_CODE"])>int(previous["versionCode"]), "Refusing non-increasing OTA version"
           PYCODE
           mkdir -p "$RELEASE_DIR/releases"
+          test ! -e "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk"
           cp "$APK" "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk"
           export RELEASE_DIR
           python3 - <<'PY'
@@ -169,6 +182,7 @@ jobs:
               "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
               "size": apk.stat().st_size,
               "notes": os.environ["NOTES"],
+              "sourceCommit": os.environ["GITHUB_SHA"],
           }
           (root/"ota.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2)+"\n")
           PY
@@ -182,11 +196,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v$VERSION"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" "$APK" --target main --title "Phantom PDF $VERSION" --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
-          fi
+          gh release create "$TAG" "$APK" --target main --title "Phantom PDF $VERSION" --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
       - name: Verify public APK and OTA metadata
         run: |
           set -euo pipefail
