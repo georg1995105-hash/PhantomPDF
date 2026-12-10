@@ -31,6 +31,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
+      - name: Verify OTA baseline selector
+        run: python3 tests/test-select-upgrade-base.py
       - name: Compile, lint, unit tests, unsigned APKs
         run: bash gradlew --console=plain --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest
 
