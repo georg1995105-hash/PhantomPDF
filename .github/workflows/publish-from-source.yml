@@ -191,12 +191,6 @@ jobs:
           git -C "$RELEASE_DIR" add "releases/Phantom-PDF-$VERSION.apk" ota.json
           git -C "$RELEASE_DIR" commit -m "Publish Phantom PDF $VERSION"
           git -C "$RELEASE_DIR" push origin main
-      - name: Create GitHub release
-        if: env.ALREADY_PUBLISHED != 'true'
-        run: |
-          set -euo pipefail
-          TAG="v$VERSION"
-          gh release create "$TAG" "$APK" --target main --title "Phantom PDF $VERSION" --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
       - name: Verify public APK and OTA metadata
         run: |
           set -euo pipefail
@@ -230,3 +224,60 @@ jobs:
           done
           echo "Public APK or OTA metadata verification failed" >&2
           exit 1
+      - name: Ensure GitHub release matches the exact verified public OTA APK
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          API="repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          VERIFIED="$RUNNER_TEMP/Phantom-PDF-$VERSION.apk"
+          cp "$RUNNER_TEMP/public-verified.apk" "$VERIFIED"
+          # Recover a partial prior publication using the published bytes, never a rebuild.
+          # If lookup failed, create is safe because GitHub rejects duplicate releases;
+          # no overwrite is permitted even if the lookup failure was transient.
+          if ! gh api "$API" > "$RUNNER_TEMP/public-release.json"; then
+            python3 - "$RUNNER_TEMP/public-ota.json" "$RUNNER_TEMP/public-release-notes.txt" <<'PYCODE'
+          import json,sys
+          from pathlib import Path
+          m=json.load(open(sys.argv[1]))
+          Path(sys.argv[2]).write_text(m.get("notes",""))
+          PYCODE
+            gh release create "$TAG" "$VERIFIED" --target main --title "Phantom PDF $VERSION" --notes-file "$RUNNER_TEMP/public-release-notes.txt" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh api "$API" > "$RUNNER_TEMP/public-release.json"
+          ASSET_STATE=$(python3 - "$RUNNER_TEMP/public-ota.json" "$RUNNER_TEMP/public-release.json" <<'PYCODE'
+          import json,sys
+          from pathlib import PurePosixPath
+          from urllib.parse import urlparse
+          ota=json.load(open(sys.argv[1])); release=json.load(open(sys.argv[2]))
+          assert release["tag_name"]=="v"+ota["versionName"] and not release["prerelease"], "Not the intended stable tag"
+          name=PurePosixPath(urlparse(ota["apkUrl"]).path).name
+          found=[a for a in release["assets"] if a["name"]==name]
+          assert len(found)<=1, "Duplicate release assets"
+          if found:
+              a=found[0]
+              assert a["size"]==ota["size"] and a["digest"]=="sha256:"+ota["sha256"], "Existing release APK does not match published OTA; refusing replacement"
+          print("present" if found else "missing")
+          PYCODE
+          )
+          if [ "$ASSET_STATE" = missing ]; then
+            gh release upload "$TAG" "$VERIFIED" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh api "$API" > "$RUNNER_TEMP/public-release.json"
+          DRAFT_STATE=$(python3 - "$RUNNER_TEMP/public-ota.json" "$RUNNER_TEMP/public-release.json" <<'PYCODE'
+          import json,sys
+          from pathlib import PurePosixPath
+          from urllib.parse import urlparse
+          ota=json.load(open(sys.argv[1])); release=json.load(open(sys.argv[2]))
+          assert release["tag_name"]=="v"+ota["versionName"] and not release["prerelease"], "Not the intended stable tag"
+          name=PurePosixPath(urlparse(ota["apkUrl"]).path).name
+          found=[a for a in release["assets"] if a["name"]==name]
+          assert len(found)==1, "Expected exactly one release APK"
+          a=found[0]
+          assert a["size"]==ota["size"] and a["digest"]=="sha256:"+ota["sha256"], "Release APK does not match OTA bytes"
+          print("draft" if release["draft"] else "public")
+          PYCODE
+          )
+          if [ "$DRAFT_STATE" = draft ]; then
+            gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+          fi
+          gh api "$API" --jq '.draft == false and .prerelease == false' | grep -Fx true
