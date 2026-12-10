@@ -6,17 +6,14 @@ on:
       version:
         description: Version name, for example 1.0.3
         required: true
-        default: "1.0.3"
         type: string
       version_code:
         description: Android versionCode
         required: true
-        default: "4"
         type: string
       notes:
         description: Release notes shown by the in-app updater
         required: true
-        default: "Надёжное выделение и копирование текста прямо в PDF, поиск, поддержка Android 6+ и улучшенная адаптация для телефона и планшета."
         type: string
 
 permissions:
@@ -48,6 +45,9 @@ jobs:
       - name: Determine whether this version is already published
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "source" || "$GITHUB_REF_NAME" =~ ^work/pdf-[A-Za-z0-9._-]+$ ]] || { echo "::error::Select source or a verified work/pdf-* candidate"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           git fetch origin main source
           git show origin/main:ota.json > "$RUNNER_TEMP/previous-ota.json"
           python3 - <<'PYCODE'
@@ -59,14 +59,24 @@ jobs:
           existing=requested == m["versionCode"]
           if existing:
               assert m["versionName"] == os.environ["VERSION"], "Version name mismatch"
+          else:
+              current=tuple(map(int,m["versionName"].split(".")))
+              target=tuple(map(int,os.environ["VERSION"].split(".")))
+              assert target > current, "Refusing non-increasing version name"
           with open(os.environ["GITHUB_ENV"],"a") as out:
               out.write("ALREADY_PUBLISHED="+str(existing).lower()+"\n")
           PYCODE
-          if [ "$VERSION_CODE" = "$(python3 -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/previous-ota.json"))["versionCode"])')" ]; then
-            # Recovery builds may only change the verification workflow, never the released app.
-            test -z "$(git diff --name-only origin/source HEAD -- . ':!.github/workflows/publish-from-source.yml')"
+          if [ "$VERSION_CODE" != "$(python3 -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/previous-ota.json"))["versionCode"])')" ]; then
+            if git cat-file -e "origin/main:releases/Phantom-PDF-$VERSION.apk" 2>/dev/null; then
+              echo "::error::Release filename already exists"
+              exit 1
+            fi
+            result=0
+            git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null || result=$?
+            test "$result" -eq 2 || { echo "::error::Release tag already exists or GitHub lookup failed"; exit 1; }
           fi
       - name: Build release APK
+        if: env.ALREADY_PUBLISHED != 'true'
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -82,6 +92,7 @@ jobs:
           done < <(find app/build -name 'lint-results-debug.txt' -type f)
           exit "$result"
       - name: Sign and verify APK
+        if: env.ALREADY_PUBLISHED != 'true'
         env:
           SIGNING_BUNDLE: ${{ secrets.PHANTOM_PDF_SIGNING_BUNDLE }}
         run: |
@@ -130,7 +141,7 @@ jobs:
         if: env.ALREADY_PUBLISHED != 'true'
         run: bash tests/start-android17.sh
       - name: Merge verified release candidate into source
-        if: github.ref_name != 'source'
+        if: env.ALREADY_PUBLISHED != 'true' && github.ref_name != 'source'
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" =~ ^work/pdf-[A-Za-z0-9._-]+$ ]]
@@ -154,7 +165,10 @@ jobs:
           assert int(os.environ["VERSION_CODE"])>int(previous["versionCode"]), "Refusing non-increasing OTA version"
           PYCODE
           mkdir -p "$RELEASE_DIR/releases"
+          test ! -e "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk"
           cp "$APK" "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk"
+          cp "$APK" "$RELEASE_DIR/releases/Phantom-PDF.apk"
+          cmp -s "$RELEASE_DIR/releases/Phantom-PDF-$VERSION.apk" "$RELEASE_DIR/releases/Phantom-PDF.apk"
           export RELEASE_DIR
           python3 - <<'PY'
           import hashlib, json, os
@@ -169,27 +183,19 @@ jobs:
               "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
               "size": apk.stat().st_size,
               "notes": os.environ["NOTES"],
+              "sourceCommit": os.environ["GITHUB_SHA"],
           }
           (root/"ota.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2)+"\n")
           PY
           git -C "$RELEASE_DIR" config user.name "github-actions[bot]"
           git -C "$RELEASE_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "$RELEASE_DIR" add "releases/Phantom-PDF-$VERSION.apk" ota.json
+          git -C "$RELEASE_DIR" add "releases/Phantom-PDF-$VERSION.apk" releases/Phantom-PDF.apk ota.json
           git -C "$RELEASE_DIR" commit -m "Publish Phantom PDF $VERSION"
           git -C "$RELEASE_DIR" push origin main
-      - name: Create GitHub release
-        if: env.ALREADY_PUBLISHED != 'true'
-        run: |
-          set -euo pipefail
-          TAG="v$VERSION"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" "$APK" --target main --title "Phantom PDF $VERSION" --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
-          fi
       - name: Verify public APK and OTA metadata
         run: |
           set -euo pipefail
+          if [ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]; then sdkmanager "build-tools;36.0.0"; fi
           export PUBLIC_APK="$RUNNER_TEMP/public-verified.apk"
           for attempt in $(seq 1 30); do
             if curl -fsSL -H "Cache-Control: no-cache" --max-time 20 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID-$attempt" > "$RUNNER_TEMP/public-ota.json" &&
@@ -213,10 +219,96 @@ jobs:
               then
                 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$PUBLIC_APK" | grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
                 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$PUBLIC_APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
-                exit 0
+                if curl -fsSL -H "Cache-Control: no-cache" --max-time 90 --retry 1 "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF.apk?run=$GITHUB_RUN_ID-$attempt" -o "$RUNNER_TEMP/public-direct-alias.apk" &&
+                   cmp -s "$PUBLIC_APK" "$RUNNER_TEMP/public-direct-alias.apk"; then exit 0; fi
               fi
             fi
             sleep 10
           done
           echo "Public APK or OTA metadata verification failed" >&2
           exit 1
+      - name: Ensure GitHub release matches the exact verified public OTA APK
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          API="repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          VERIFIED="$RUNNER_TEMP/Phantom-PDF-$VERSION.apk"
+          cp "$RUNNER_TEMP/public-verified.apk" "$VERIFIED"
+          PROVENANCE=$(python3 - "$RUNNER_TEMP/public-ota.json" <<'PYCODE'
+          import json,re,sys
+          m=json.load(open(sys.argv[1]))
+          if "sourceCommit" not in m:
+              print("legacy")
+          else:
+              assert re.fullmatch(r"[0-9a-f]{40}",m["sourceCommit"]), "Invalid OTA source commit"
+              print(m["sourceCommit"])
+          PYCODE
+          )
+          verify_tag() {
+            local required="$1" result=0
+            # Older metadata did not record sourceCommit. Its exact asset digest is still checked.
+            if [ "$PROVENANCE" = legacy ]; then return 0; fi
+            git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null || result=$?
+            if [ "$result" -eq 2 ] && [ "$required" = optional ]; then return 0; fi
+            test "$result" -eq 0 || { echo "::error::Release tag missing or lookup failed"; return 1; }
+            git fetch --no-tags origin "refs/tags/$TAG"
+            git show FETCH_HEAD:ota.json > "$RUNNER_TEMP/tag-ota.json"
+            python3 - "$RUNNER_TEMP/public-ota.json" "$RUNNER_TEMP/tag-ota.json" <<'PYCODE'
+          import json,sys
+          expected=json.load(open(sys.argv[1])); tag=json.load(open(sys.argv[2]))
+          for key in ("versionCode","versionName","apkUrl","size","sha256","sourceCommit"):
+              assert expected[key]==tag[key], f"Release tag metadata mismatch: {key}"
+          PYCODE
+          }
+          verify_tag optional
+          # Recover a partial prior publication using the published bytes, never a rebuild.
+          # If lookup failed, create is safe because GitHub rejects duplicate releases;
+          # no overwrite is permitted even if the lookup failure was transient.
+          if ! gh api "$API" > "$RUNNER_TEMP/public-release.json"; then
+            python3 - "$RUNNER_TEMP/public-ota.json" "$RUNNER_TEMP/public-release-notes.txt" <<'PYCODE'
+          import json,sys
+          from pathlib import Path
+          m=json.load(open(sys.argv[1]))
+          Path(sys.argv[2]).write_text(m.get("notes",""))
+          PYCODE
+            gh release create "$TAG" "$VERIFIED" --target main --title "Phantom PDF $VERSION" --notes-file "$RUNNER_TEMP/public-release-notes.txt" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh api "$API" > "$RUNNER_TEMP/public-release.json"
+          ASSET_STATE=$(python3 - "$RUNNER_TEMP/public-ota.json" "$RUNNER_TEMP/public-release.json" <<'PYCODE'
+          import json,sys
+          from pathlib import PurePosixPath
+          from urllib.parse import urlparse
+          ota=json.load(open(sys.argv[1])); release=json.load(open(sys.argv[2]))
+          assert release["tag_name"]=="v"+ota["versionName"] and not release["prerelease"], "Not the intended stable tag"
+          name=PurePosixPath(urlparse(ota["apkUrl"]).path).name
+          found=[a for a in release["assets"] if a["name"]==name]
+          assert len(found)<=1, "Duplicate release assets"
+          if found:
+              a=found[0]
+              assert a["size"]==ota["size"] and a["digest"]=="sha256:"+ota["sha256"], "Existing release APK does not match published OTA; refusing replacement"
+          print("present" if found else "missing")
+          PYCODE
+          )
+          if [ "$ASSET_STATE" = missing ]; then
+            gh release upload "$TAG" "$VERIFIED" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh api "$API" > "$RUNNER_TEMP/public-release.json"
+          DRAFT_STATE=$(python3 - "$RUNNER_TEMP/public-ota.json" "$RUNNER_TEMP/public-release.json" <<'PYCODE'
+          import json,sys
+          from pathlib import PurePosixPath
+          from urllib.parse import urlparse
+          ota=json.load(open(sys.argv[1])); release=json.load(open(sys.argv[2]))
+          assert release["tag_name"]=="v"+ota["versionName"] and not release["prerelease"], "Not the intended stable tag"
+          name=PurePosixPath(urlparse(ota["apkUrl"]).path).name
+          found=[a for a in release["assets"] if a["name"]==name]
+          assert len(found)==1, "Expected exactly one release APK"
+          a=found[0]
+          assert a["size"]==ota["size"] and a["digest"]=="sha256:"+ota["sha256"], "Release APK does not match OTA bytes"
+          print("draft" if release["draft"] else "public")
+          PYCODE
+          )
+          if [ "$DRAFT_STATE" = draft ]; then
+            gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+          fi
+          gh api "$API" --jq '.draft == false and .prerelease == false' | grep -Fx true
+          verify_tag required

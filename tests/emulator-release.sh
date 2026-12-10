@@ -55,9 +55,32 @@ fi
 # A real update in place, using the existing production certificate and package.
 adb uninstall pro.veor.phantompdf || true
 adb uninstall pro.veor.phantompdf.test || true
-curl -fsSL --retry 3 'https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-2.1.2.apk' -o "$RUNNER_TEMP/old-2.1.2.apk"
-echo '1ab745ba865e7c7fcd37bd92302f9a026bfff3c8a065cbe7b2b9ad1798a6aaf7  '"$RUNNER_TEMP/old-2.1.2.apk" | sha256sum -c -
-install_checked "$RUNNER_TEMP/old-2.1.2.apk"
+BASE_MANIFEST="$RUNNER_TEMP/upgrade-base-ota.json"
+if [ -f "$RUNNER_TEMP/previous-ota.json" ]; then
+  # Release workflow captured main's stable metadata under the release lock.
+  cp "$RUNNER_TEMP/previous-ota.json" "$BASE_MANIFEST"
+else
+  # Manual verification must use current production OTA, not the stale source copy.
+  curl -fsS --retry 3 --max-time 30 -H 'Cache-Control: no-cache' \
+    "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID" -o "$BASE_MANIFEST"
+fi
+python3 tests/select-upgrade-base.py "$BASE_MANIFEST" "$VERSION_CODE" "$VERSION" \
+  > "$RUNNER_TEMP/upgrade-base.txt"
+mapfile -t BASE < "$RUNNER_TEMP/upgrade-base.txt"
+test "${#BASE[@]}" -eq 5
+OLD_CODE="${BASE[0]}"
+OLD_VERSION="${BASE[1]}"
+OLD_URL="${BASE[2]}"
+OLD_SHA="${BASE[3]}"
+OLD_SIZE="${BASE[4]}"
+OLD_APK="$RUNNER_TEMP/old-$OLD_VERSION.apk"
+curl -fsS --retry 3 --max-time 120 "$OLD_URL" -o "$OLD_APK"
+test "$(stat -c %s "$OLD_APK")" -eq "$OLD_SIZE"
+echo "$OLD_SHA  $OLD_APK" | sha256sum -c -
+SDKBT="$ANDROID_HOME/build-tools/36.0.0"
+"$SDKBT/apksigner" verify --print-certs "$OLD_APK" | grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
+"$SDKBT/aapt" dump badging "$OLD_APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$OLD_CODE' versionName='$OLD_VERSION'"
+install_checked "$OLD_APK"
 adb shell am start -W -n pro.veor.phantompdf/.MainActivity
 sleep 2
 adb shell pidof pro.veor.phantompdf
@@ -66,7 +89,7 @@ adb shell dumpsys package pro.veor.phantompdf | grep -F "versionCode=${VERSION_C
 adb shell am start -W -n pro.veor.phantompdf/.MainActivity
 sleep 3
 adb shell pidof pro.veor.phantompdf
-echo "PASS: signed 2.1.2 -> $VERSION upgrade and startup on Android 17"
+echo "PASS: signed $OLD_VERSION -> $VERSION upgrade and startup on Android 17"
 
 if [[ -n "${RUSTORE_CANDIDATE:-}" ]]; then
   install_checked "$RUSTORE_CANDIDATE"
