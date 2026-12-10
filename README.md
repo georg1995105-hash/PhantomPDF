@@ -4,6 +4,7 @@ Independent Android document app. No relationship to Phantom VPN infrastructure.
 
 ## Download
 
+- [Direct download of the latest signed APK](https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF.apk) — fixed alias with the same bytes as the current OTA APK; no separate signing or build.
 - [Latest GitHub release](https://github.com/georg1995105-hash/PhantomPDF/releases/latest) — permanent landing page for the latest published APK.
 - [OTA metadata](https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json) — authoritative version, exact APK URL, size, SHA-256 and notes.
 - [All releases](https://github.com/georg1995105-hash/PhantomPDF/releases) — previous signed APKs remain available.
