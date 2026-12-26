@@ -46,7 +46,7 @@ class StoreScreenshotDeviceTest {
         instrumentation.runOnMainSync {
             store=Store(context)
             notes=NotesStore(context)
-            store.setThemeMode("navy")
+            store.setThemeMode("modern")
             store.updateTrimWhiteMargins(false)
         }
         val docs=mutableListOf<Document>()
@@ -120,11 +120,13 @@ class StoreScreenshotDeviceTest {
                 assertTrue("Reader toolbar not visible",device.wait(Until.hasObject(By.desc("Увеличить масштаб")),8000))
                 capture("02-reader")
                 device.pressBack()
-                click("PDF-инструменты")
+                click("Инструменты")
                 capture("03-pdf-tools")
                 device.pressBack()
                 click("Сканер")
                 assertTrue(device.wait(Until.hasObject(By.text("Из галереи")),12000))
+                assertTrue("Real CameraX capture was never ready", device.wait(Until.hasObject(By.desc("Снять").enabled(true)),20000))
+                capture("04a-scanner-live")
                 // Feed a fictional photographed document through the real gallery
                 // import contract. No screenshots are fabricated or composited.
                 writeDemoPhoto(scanInput)
@@ -152,6 +154,25 @@ class StoreScreenshotDeviceTest {
                 assertTrue(device.wait(Until.hasObject(By.text("Выбрано: 2")),8000))
                 capture("06-selection")
                 device.pressBack()
+                try {
+                    device.setOrientationNatural()
+                    device.executeShellCommand("wm size 1200x1920")
+                    device.executeShellCommand("wm density 240")
+                    assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),15000))
+                    device.waitForIdle()
+                    assertTrue("Portrait tablet expected",device.displayWidth < device.displayHeight)
+                    capture("07-tablet-portrait")
+                    device.setOrientationLeft()
+                    device.waitForIdle()
+                    assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),15000))
+                    assertTrue("Landscape tablet expected",device.displayWidth > device.displayHeight)
+                    capture("08-tablet-wide")
+                } finally {
+                    device.setOrientationNatural()
+                    device.executeShellCommand("wm size 1080x1920")
+                    device.executeShellCommand("wm density 420")
+                    device.unfreezeRotation()
+                }
             }
         } finally {
             scanInput.delete()

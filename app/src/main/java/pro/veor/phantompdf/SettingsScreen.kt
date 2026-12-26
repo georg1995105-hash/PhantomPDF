@@ -26,8 +26,8 @@ fun SettingsScreen(store:Store,onBack:()->Unit) {
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {TextButton(onClick=onBack){Text("‹")};Text("Настройки",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)}
         Text("Оформление",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
-        Card(shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
-            listOf(Triple("system","Системная",MaterialTheme.colorScheme.primary),Triple("navy","Тёмно-синяя",Color(0xFFAFC8FF)),Triple("forest","Тёмно-зелёная",Color(0xFFB2DFBF)),Triple("graphite","Графитовая",Color(0xFFC5C9CF)),Triple("amoled","AMOLED",Color(0xFFDADADA)),Triple("light","Светлая",Color(0xFF365F9D)),Triple("sepia","Сепия",Color(0xFF77543A))).forEach {(key,label,color)->
+        Card(shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
+            listOf(Triple("modern","Graphite Modern",Color(0xFFA9C5FA)),Triple("system","Системная",MaterialTheme.colorScheme.primary),Triple("navy","Тёмно-синяя",Color(0xFFAFC8FF)),Triple("forest","Тёмно-зелёная",Color(0xFFB2DFBF)),Triple("graphite","Графитовая",Color(0xFFC5C9CF)),Triple("amoled","AMOLED",Color(0xFFDADADA)),Triple("light","Светлая",Color(0xFF365F9D)),Triple("sepia","Сепия",Color(0xFF77543A))).forEach {(key,label,color)->
                 Row(Modifier.fillMaxWidth().clickable{store.setThemeMode(key)}.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(30.dp).border(1.dp,color,CircleShape),contentAlignment=Alignment.Center){Box(Modifier.size(14.dp).background(color,CircleShape))}
                     Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge)
@@ -35,7 +35,7 @@ fun SettingsScreen(store:Store,onBack:()->Unit) {
                 }
             }
         }
-        Card(shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
+        Card(shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Убирать белые поля",style=MaterialTheme.typography.bodyLarge)
@@ -44,7 +44,7 @@ fun SettingsScreen(store:Store,onBack:()->Unit) {
                 Switch(store.trimWhiteMargins,store::updateTrimWhiteMargins)
             }
         }
-        Card(shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
+        Card(shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),modifier=Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 Text("Обновления приложения",style=MaterialTheme.typography.titleMedium)
                 if (!BuildConfig.RUSTORE_BUILD) {

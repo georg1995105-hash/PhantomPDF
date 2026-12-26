@@ -27,11 +27,11 @@ if [[ "${SCREENSHOTS_ONLY:-0}" == 1 ]]; then
   grep -E 'OK \(1 test\)' "$RUNNER_TEMP/store-screenshots.log"
   mkdir -p "$RUNNER_TEMP/store-screenshots"
   adb pull /sdcard/Android/data/pro.veor.phantompdf/files/store-screenshots/. "$RUNNER_TEMP/store-screenshots/"
-  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' | wc -l)" -eq 6
-  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' -exec sha256sum {} + | cut -d' ' -f1 | sort -u | wc -l)" -eq 6
+  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' | wc -l)" -eq 9
+  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' -exec sha256sum {} + | cut -d' ' -f1 | sort -u | wc -l)" -eq 9
   adb shell wm size reset
   adb shell wm density reset
-  echo "PASS: 6 distinct, rendered RuStore screenshots"
+  echo "PASS: 9 distinct, rendered RuStore screenshots"
   exit 0
 fi
 run_tests() {

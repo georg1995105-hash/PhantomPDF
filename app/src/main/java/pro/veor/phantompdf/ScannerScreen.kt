@@ -17,6 +17,12 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -228,7 +234,7 @@ internal fun writeScannedImage(page:ScanPage,mime:String,stream:OutputStream) {
 }
 
 @Composable
-fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
+fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}, onDetail: (Boolean) -> Unit = {}) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val pages=rememberSaveable(saver=pageSaver(context)) { mutableStateListOf<ScanPage>() }
@@ -399,6 +405,7 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
             previewLoading=false
         }
     }
+    SideEffect { onDetail(liveCamera||pages.isNotEmpty()||busy||confirmExit||pendingName!=null||galleryFromCamera||error!=null||(!entryHandled&&hasCamera)) }
     if(liveCamera){
         LiveScannerCamera(
             auto=autoCapture,
@@ -414,7 +421,10 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
         )
         return
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter){
+    val shortEditor=page!=null&&maxHeight<540.dp
+    val scroll=rememberScrollState()
+    Column(Modifier.widthIn(max=760.dp).fillMaxSize().then(if(shortEditor)Modifier.verticalScroll(scroll) else Modifier).padding(horizontal=16.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
             TextButton(onClick=::back,enabled=!busy){Text("‹ Назад")}
             Text("Сканер",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
@@ -441,7 +451,7 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
                 }
             }
             val bitmap=image
-            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+            Box((if(shortEditor)Modifier.height(200.dp) else Modifier.weight(1f)).fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(1.dp,MaterialTheme.colorScheme.outlineVariant,RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center){
                 if(bitmap!=null){
                     if(crop) CropPreview(bitmap,page.points,!busy){ q->pages[selected]=pages[selected].copy(points=q,autoMissing=false)}
                     else Image(bitmap.asImageBitmap(),"Результат",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
@@ -457,7 +467,7 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
                 ScanFilter.entries.forEach{f->FilterChip(page.filter==f,{pages[selected]=page.copy(filter=f);crop=false},{Text(f.label)},enabled=!busy)}
             }
             LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){itemsIndexed(pages){i,_->FilterChip(i==selected,{selected=i;crop=true},{Text("${i+1}")},enabled=!busy)}}
-            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 TextButton(enabled=!busy&&selected>0,onClick={val old=pages.removeAt(selected);selected--;pages.add(selected,old)}){Text("←")}
                 TextButton(enabled=!busy&&selected<pages.lastIndex,onClick={val old=pages.removeAt(selected);selected++;pages.add(selected,old)}){Text("→")}
                 TextButton(enabled=!busy,onClick={pages[selected]=page.copy(rotation=(page.rotation+90)%360);crop=false}){Text("Повернуть")}
@@ -472,12 +482,14 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}) {
             },modifier=Modifier.fillMaxWidth()){Text(if(output=="application/pdf")"Сохранить PDF · ${pages.size} стр." else "Сохранить выбранную страницу")}
         }
     }
+    }
     error?.let{message->AlertDialog(onDismissRequest={error=null},text={Text(message)},confirmButton={TextButton(onClick={error=null}){Text("ОК")}})}
     if(confirmExit)AlertDialog(onDismissRequest={confirmExit=false},title={Text("Закрыть сканер?")},text={Text("Несохранённые страницы будут удалены.")},confirmButton={TextButton(onClick={confirmExit=false;onBack()}){Text("Закрыть")}},dismissButton={TextButton(onClick={confirmExit=false}){Text("Отмена")}})
 }
 
 @Composable
 private fun CropPreview(bitmap:Bitmap,points:List<ScanPoint>,enabled:Boolean,onChange:(List<ScanPoint>)->Unit){
+    val edgeColor=MaterialTheme.colorScheme.primary
     val current by rememberUpdatedState(points)
     val update by rememberUpdatedState(onChange)
     BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
@@ -504,7 +516,7 @@ private fun CropPreview(bitmap:Bitmap,points:List<ScanPoint>,enabled:Boolean,onC
                 }
             }){
                 val corners=points.map{Offset(it.x*size.width,it.y*size.height)}
-                for(i in 0..3)drawLine(Color(0xff00c5ec),corners[i],corners[(i+1)%4],strokeWidth=3.dp.toPx())
+                for(i in 0..3)drawLine(edgeColor,corners[i],corners[(i+1)%4],strokeWidth=3.dp.toPx())
                 corners.forEach{drawCircle(Color.Black,10.dp.toPx(),it);drawCircle(Color.White,7.dp.toPx(),it)}
             }
         }

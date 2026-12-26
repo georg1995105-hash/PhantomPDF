@@ -1,5 +1,10 @@
 package pro.veor.phantompdf
 
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
 import android.net.Uri
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
@@ -47,11 +52,12 @@ private enum class PdfOperation(val label: String) {
 }
 
 @Composable
-fun PdfToolsScreen(onBack: () -> Unit) {
+fun PdfToolsScreen(onBack: () -> Unit, onDetail: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val engine = remember { PdfTools(context) }
     var operation by rememberSaveable { mutableStateOf<PdfOperation?>(null) }
+    SideEffect { onDetail(operation != null) }
     var sources by rememberSaveable(stateSaver = listSaver<List<Uri>, String>(
         save = { uris -> uris.map(Uri::toString) },
         restore = { values -> values.map(Uri::parse) }
@@ -255,18 +261,26 @@ fun PdfToolsScreen(onBack: () -> Unit) {
         Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { if (operation == null) onBack() else reset() }, enabled = !locked) { Text("‹ Назад") }
-            Text(operation?.label ?: "Инструменты PDF", style = MaterialTheme.typography.titleLarge)
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+            IconButton(onClick={ if(operation==null) onBack() else reset() },enabled=!locked){ Icon(androidx.compose.material.icons.Icons.Filled.ArrowBack,"Назад") }; Spacer(Modifier.width(6.dp)); Text(operation?.label ?: "Инструменты",style=MaterialTheme.typography.titleLarge,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold)
         }
-        if (operation == null) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PdfOperation.values().forEach { option ->
-                    FilledTonalButton(onClick = { operation = option; message = null }, modifier = Modifier.fillMaxWidth()) {
-                        Text(option.label)
+        if(operation==null){
+            val colors=MaterialTheme.colorScheme
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)){
+                val columns=if(maxWidth>=740.dp) 4 else 2
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    val groups=listOf("Управление PDF" to listOf(PdfOperation.Merge,PdfOperation.Split,PdfOperation.Pages,PdfOperation.Unlock), "Редактирование и защита" to listOf(PdfOperation.Form,PdfOperation.Signature,PdfOperation.Protect,PdfOperation.Print))
+                    for((heading,options) in groups){
+                        Text(heading,Modifier.padding(top=6.dp,bottom=2.dp),style=MaterialTheme.typography.titleMedium)
+                        for(rowOptions in options.chunked(columns)) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            for(option in rowOptions) Surface(onClick={operation=option; message=null},modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp),border=BorderStroke(1.dp,colors.outlineVariant),color=colors.surfaceContainer,contentColor=colors.onSurface){
+                                Column(Modifier.heightIn(min=84.dp).padding(12.dp),verticalArrangement=Arrangement.SpaceBetween){
+                                    OperationGlyph(option); Spacer(Modifier.height(7.dp)); Text(if(option==PdfOperation.Split) "Разделить PDF" else option.label,style=MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
                     }
                 }
-                Text("Все операции выполняются локально. Исходные документы остаются без изменений.", style = MaterialTheme.typography.bodySmall)
             }
         } else {
             OutlinedButton(
@@ -435,4 +449,20 @@ fun PdfToolsScreen(onBack: () -> Unit) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         message?.let { Text(it, color = if (hasError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
     }
+}
+
+@Composable
+private fun OperationGlyph(op: PdfOperation) {
+    val path=remember(op){PathParser().parsePathString(when(op){
+        PdfOperation.Merge -> "M3 3h7v7H3z M14 14h7v7h-7z M5 13v4h5 M8 14l3 3 -3 3"
+        PdfOperation.Split -> "M8 6a2.5 2.5 0 1 1 -5 0a2.5 2.5 0 0 1 5 0z M8 18a2.5 2.5 0 1 1 -5 0a2.5 2.5 0 0 1 5 0z M7 8l13 12 M7 16L20 4"
+        PdfOperation.Pages -> "M2 8l10 -5 10 5 -10 5z M3 12l9 5 9 -5 M3 16l9 5 9 -5"
+        PdfOperation.Unlock -> "M4 3h12l4 4v14H4z M8 3v6h8V4 M8 20v-6h8v6"
+        PdfOperation.Form -> "M3 6l2 2 3 -4 M11 6h10 M3 13l2 2 3 -4 M11 13h10 M11 19h7"
+        PdfOperation.Signature -> "M2 18c5 0 6 -11 8 -12 3 -2 3 3 1 6 -4 6 -2 8 1 5l2 -2 2 2 3 -1 2 1 M2 21h20"
+        PdfOperation.Protect -> "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"
+        PdfOperation.Print -> "M7 8V3h10v5 M7 17H3V9h18v8h-4 M7 14h10v7H7z M17 11h1"
+    }).toPath()}
+    val ink=MaterialTheme.colorScheme.primary
+    Canvas(Modifier.size(21.dp)){scale(size.width/24f,size.height/24f,pivot=Offset.Zero){ drawPath(path,ink,style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.6f,cap=StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round)) }}
 }
