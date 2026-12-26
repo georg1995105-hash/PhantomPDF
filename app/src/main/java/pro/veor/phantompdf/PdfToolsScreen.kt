@@ -272,8 +272,8 @@ fun PdfToolsScreen(onBack: () -> Unit, onDetail: (Boolean) -> Unit = {}) {
                     val groups=listOf("Управление PDF" to listOf(PdfOperation.Merge,PdfOperation.Split,PdfOperation.Pages,PdfOperation.Unlock), "Редактирование и защита" to listOf(PdfOperation.Form,PdfOperation.Signature,PdfOperation.Protect,PdfOperation.Print))
                     for((heading,options) in groups){
                         Text(heading,Modifier.padding(top=6.dp,bottom=2.dp),style=MaterialTheme.typography.titleMedium)
-                        for(rowOptions in options.chunked(columns)) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            for(option in rowOptions) Surface(onClick={operation=option; message=null},modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp),border=BorderStroke(1.dp,colors.outlineVariant),color=colors.surfaceContainer,contentColor=colors.onSurface){
+                        for(rowOptions in options.chunked(columns)) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            for(option in rowOptions) Surface(onClick={operation=option; message=null},modifier=Modifier.weight(1f).fillMaxHeight(),shape=RoundedCornerShape(12.dp),border=BorderStroke(1.dp,colors.outlineVariant),color=colors.surfaceContainer,contentColor=colors.onSurface){
                                 Column(Modifier.heightIn(min=84.dp).padding(12.dp),verticalArrangement=Arrangement.SpaceBetween){
                                     OperationGlyph(option); Spacer(Modifier.height(7.dp)); Text(if(option==PdfOperation.Split) "Разделить PDF" else option.label,style=MaterialTheme.typography.labelLarge)
                                 }

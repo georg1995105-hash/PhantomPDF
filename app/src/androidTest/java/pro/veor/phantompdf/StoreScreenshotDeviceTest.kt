@@ -114,6 +114,9 @@ class StoreScreenshotDeviceTest {
             }
             ActivityScenario.launch(MainActivity::class.java).use {
                 assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),12000))
+                assertEquals("Screenshot configuration", "ru",context.resources.configuration.locales[0].language)
+                val month=java.text.SimpleDateFormat("MMM",java.util.Locale.forLanguageTag("ru-RU")).format(java.util.Date()).trimEnd('.').take(3)
+                assertTrue("Russian date missing from document metadata",device.wait(Until.hasObject(By.textContains(month)),6000))
                 capture("01-library")
                 click("Избранное")
                 assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),6000))
@@ -127,6 +130,13 @@ class StoreScreenshotDeviceTest {
                 capture("02-reader")
                 device.pressBack()
                 click("Инструменты")
+                fun tileBounds(text:String):android.graphics.Rect {
+                    val node=checkNotNull(device.findObject(By.text(text)))
+                    return generateSequence(node){it.parent}.first { it.isClickable }.visibleBounds
+                }
+                val left=tileBounds("Организовать страницы");val right=tileBounds("Сохранить открытый PDF")
+                assertEquals("Tools row: tops",left.top,right.top)
+                assertEquals("Tools row: bottoms",left.bottom,right.bottom)
                 capture("03-pdf-tools")
                 for(label in listOf("Объединить PDF","Разделить PDF","Организовать страницы","Сохранить открытый PDF","Заполнить форму","Подписать от руки","Установить пароль","Печать PDF")) {
                     click(label)
@@ -138,7 +148,13 @@ class StoreScreenshotDeviceTest {
                 click("Сканер")
                 assertTrue(device.wait(Until.hasObject(By.text("Из галереи")),12000))
                 assertTrue("Real CameraX capture was never ready", device.wait(Until.hasObject(By.desc("Снять").enabled(true)),20000))
+                for(label in listOf("Документы","Инструменты","Заметки"))
+                    assertTrue("Idle scanner lost its bottom tab: "+label,device.wait(Until.hasObject(By.text(label)),6000))
                 capture("04a-scanner-live")
+                click("Инструменты")
+                assertTrue(device.wait(Until.hasObject(By.text("Управление PDF")),6000))
+                click("Сканер")
+                assertTrue(device.wait(Until.hasObject(By.desc("Снять").enabled(true)),20000))
                 // Feed a fictional photographed document through the real gallery
                 // import contract. No screenshots are fabricated or composited.
                 writeDemoPhoto(scanInput)

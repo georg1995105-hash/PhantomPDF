@@ -450,7 +450,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
         Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter) {
         tabState.SaveableStateProvider(section) {
         when(section){
-          1 -> ScannerScreen(onBack={go(0)},onSaved={uri -> go(0); open(listOf(uri))},onDetail={detail=it})
+          1 -> ScannerScreen(onBack={go(0)},onSaved={uri -> go(0); open(listOf(uri))},bottomNav={GraphiteTabs(1,::go)})
           2 -> PdfToolsScreen(onBack={go(0)},onDetail={detail=it})
           3 -> NotesScreen(notes,onBack={go(0)},openId=sharedNoteId,onOpened={sharedNoteId=null},onDetail={detail=it})
           else -> Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.Center) {
@@ -473,7 +473,7 @@ fun PhantomApp(store: Store, incoming: List<Uri>, consumed: () -> Unit, onFullsc
         } // when(section)
         } // per-tab state
         } // content
-        if(!detail && !busy && (section!=0 || doc==null)) GraphiteTabs(section,::go)
+        if(section!=1 && !detail && !busy && (section!=0 || doc==null)) GraphiteTabs(section,::go)
         } // column
         if(busy) Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background.copy(alpha=.85f)) {
             Box(contentAlignment=Alignment.Center) { Column(horizontalAlignment=Alignment.CenterHorizontally) { CircularProgressIndicator(); Text("Открываем документ…",Modifier.padding(16.dp)) } }

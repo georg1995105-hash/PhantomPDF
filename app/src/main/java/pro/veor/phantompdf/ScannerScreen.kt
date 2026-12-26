@@ -234,7 +234,7 @@ internal fun writeScannedImage(page:ScanPage,mime:String,stream:OutputStream) {
 }
 
 @Composable
-fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}, onDetail: (Boolean) -> Unit = {}) {
+fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}, bottomNav: @Composable () -> Unit = {}) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val pages=rememberSaveable(saver=pageSaver(context)) { mutableStateListOf<ScanPage>() }
@@ -406,7 +406,12 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}, onDetail: (Bo
         }
     }
     var captureBusy by remember(liveCamera){mutableStateOf(false)}
-    SideEffect { onDetail(captureBusy||pages.isNotEmpty()||busy||confirmExit||pendingName!=null||galleryFromCamera||error!=null||(!entryHandled&&hasCamera)) }
+    // Read the state while composing. Reading it inside a SideEffect used to leave
+    // the parent tab strip hidden after the first permission/initialization transition.
+    val showTabs = !captureBusy && pages.isEmpty() && !busy && !confirmExit &&
+        pendingName==null && !galleryFromCamera && error==null && (entryHandled || !hasCamera)
+    Column(Modifier.fillMaxSize()) {
+    Box(Modifier.weight(1f).fillMaxWidth()) {
     if(liveCamera){
         LiveScannerCamera(
             auto=autoCapture,
@@ -421,8 +426,7 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}, onDetail: (Bo
                 add(listOf(file))
             }
         )
-        return
-    }
+    } else {
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter){
     val shortEditor=page!=null&&maxHeight<540.dp
     val scroll=rememberScrollState()
@@ -484,6 +488,10 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}, onDetail: (Bo
             },modifier=Modifier.fillMaxWidth()){Text(if(output=="application/pdf")"Сохранить PDF · ${pages.size} стр." else "Сохранить выбранную страницу")}
         }
     }
+    }
+    } // non-live editor
+    } // bounded content; reserve exactly the measured tab strip for idle capture
+    if(showTabs) bottomNav()
     }
     error?.let{message->AlertDialog(onDismissRequest={error=null},text={Text(message)},confirmButton={TextButton(onClick={error=null}){Text("ОК")}})}
     if(confirmExit)AlertDialog(onDismissRequest={confirmExit=false},title={Text("Закрыть сканер?")},text={Text("Несохранённые страницы будут удалены.")},confirmButton={TextButton(onClick={confirmExit=false;onBack()}){Text("Закрыть")}},dismissButton={TextButton(onClick={confirmExit=false}){Text("Отмена")}})

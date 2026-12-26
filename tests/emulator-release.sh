@@ -21,6 +21,8 @@ if [[ "${SCREENSHOTS_ONLY:-0}" == 1 ]]; then
   adb shell am broadcast -a com.android.systemui.demo -e command enter || true
   adb shell am broadcast -a com.android.systemui.demo -e command clock -e hhmm 0941 || true
   adb shell am broadcast -a com.android.systemui.demo -e command battery -e level 100 -e plugged false || true
+  # Scope the locale to this synthetic installation; never change user/system locale.
+  adb shell cmd locale set-app-locales pro.veor.phantompdf --user 0 --locales ru-RU
   adb shell am force-stop pro.veor.phantompdf
   timeout 240 adb shell am instrument -w -r -e class pro.veor.phantompdf.StoreScreenshotDeviceTest -e storeScreenshots true pro.veor.phantompdf.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/store-screenshots.log" 2>&1
   cat "$RUNNER_TEMP/store-screenshots.log"
