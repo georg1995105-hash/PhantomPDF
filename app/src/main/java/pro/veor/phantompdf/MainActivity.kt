@@ -595,18 +595,21 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                 IconButton(onClick=::closeSearch) { Icon(Icons.Default.Close,"Закрыть поиск") }
                 LaunchedEffect(Unit) { searchFocus.requestFocus();keyboard?.show() }
             } else {
-                Text("Документы",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Surface(color=MaterialTheme.colorScheme.primaryContainer,shape=RoundedCornerShape(11.dp)) {
+                    Box(Modifier.size(37.dp),contentAlignment=Alignment.Center){ Icon(painterResource(R.drawable.ic_pdf_outline),null,Modifier.size(22.dp),tint=MaterialTheme.colorScheme.primary) }
+                }
+                Text("PDF Pro",Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                 IconButton(onClick={searchOpen=true}) { Icon(Icons.Default.Search,"Поиск документов") }
                 IconButton(onClick={settings=true}) { Icon(Icons.Default.Settings,"Настройки") }
             }
         }
         if(!selecting) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text("Библиотека",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Документы",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
             TextButton(onClick={keyboard?.hide();selecting=true},enabled=items.isNotEmpty()) { Text("Выбрать") }
             Box { TextButton(onClick={sortMenu=true}) { Text(sort) }; DropdownMenu(sortMenu,{sortMenu=false}) { listOf("Дата","Имя","Размер").forEach { option -> DropdownMenuItem(text={Text(option)},onClick={sort=option;sortMenu=false}) } } }
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(!onlyFavorites,{onlyFavorites=false},{Text("Все документы")}); FilterChip(onlyFavorites,{onlyFavorites=true},{Text("Избранное")}) }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(!onlyFavorites,{onlyFavorites=false},{Text("Все")}); FilterChip(onlyFavorites,{onlyFavorites=true},{Text("Избранное")}) }
         if(folders.isNotEmpty()) Box {
             TextButton(onClick={folderMenu=true}) { Text(folderFilter?.ifBlank{"Без папки"}?:"Все папки") }
             DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}) {
@@ -622,13 +625,13 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
         }
         if(items.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
             Text(if(store.documents.none{it.id !in hidden}) "Откройте первый документ" else "Ничего не найдено",color=MaterialTheme.colorScheme.onSurfaceVariant)
-        } else LazyVerticalGrid(columns=GridCells.Adaptive(minSize=340.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=10.dp)) {
+        } else LazyVerticalGrid(columns=GridCells.Adaptive(minSize=340.dp),modifier=Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(0.dp),horizontalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(vertical=4.dp)) {
             items(items,key={it.id}) { d ->
-                Card(modifier=Modifier.fillMaxWidth().combinedClickable(
+                Column(modifier=Modifier.fillMaxWidth().background(if(d.id in marked || d.id==selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).combinedClickable(
                     onClick={keyboard?.hide();if(selecting)toggleMark(d.id) else onDocument(d)},
                     onLongClick={keyboard?.hide();selecting=true;if(d.id !in marked)toggleMark(d.id)}
-                ),border=BorderStroke(1.dp,if(d.id in marked || d.id==selected)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),colors=CardDefaults.cardColors(containerColor=if(d.id in marked || d.id==selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(12.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(start=10.dp,end=2.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                )) {
+                    Row(Modifier.fillMaxWidth().padding(start=2.dp,end=0.dp,top=10.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically) {
                         if(selecting) Checkbox(checked=d.id in marked,onCheckedChange=null,modifier=Modifier.padding(end=8.dp))
                         DocumentPreview(store, d)
                         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
@@ -651,6 +654,7 @@ fun LibraryScreen(store: Store, onOpen: () -> Unit, onDocument: (Document) -> Un
                         }
                         }
                     }
+                    HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }

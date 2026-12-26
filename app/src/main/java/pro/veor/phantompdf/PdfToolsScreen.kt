@@ -280,6 +280,7 @@ fun PdfToolsScreen(onBack: () -> Unit, onDetail: (Boolean) -> Unit = {}) {
                             }
                         }
                     }
+                    Text("Обработка на устройстве",Modifier.padding(vertical=8.dp),color=colors.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
                 }
             }
         } else {

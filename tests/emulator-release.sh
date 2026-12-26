@@ -84,12 +84,19 @@ install_checked "$OLD_APK"
 adb shell am start -W -n pro.veor.phantompdf/.MainActivity
 sleep 2
 adb shell pidof pro.veor.phantompdf
+# Seed the previous *signed* app through its normal Android share receiver.
+# Only synthetic content in this isolated emulator, no data reset between installs.
+export PDF_UPGRADE_FIXTURE="GraphiteNote${VERSION_CODE}"
+adb shell am start -W -a android.intent.action.SEND -t text/plain -n pro.veor.phantompdf/.ShareToNotes --es android.intent.extra.TEXT "$PDF_UPGRADE_FIXTURE"
+python3 tests/upgrade-note-ui.py seed
+adb shell am force-stop pro.veor.phantompdf
 install_checked "$APK"
 adb shell dumpsys package pro.veor.phantompdf | grep -F "versionCode=${VERSION_CODE:?Missing target versionCode} "
 adb shell am start -W -n pro.veor.phantompdf/.MainActivity
 sleep 3
 adb shell pidof pro.veor.phantompdf
-echo "PASS: signed $OLD_VERSION -> $VERSION upgrade and startup on Android 17"
+python3 tests/upgrade-note-ui.py verify
+echo "PASS: signed $OLD_VERSION -> $VERSION kept the original note and its pin on Android 17"
 
 if [[ -n "${RUSTORE_CANDIDATE:-}" ]]; then
   install_checked "$RUSTORE_CANDIDATE"

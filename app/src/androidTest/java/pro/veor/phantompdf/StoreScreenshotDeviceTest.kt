@@ -67,6 +67,7 @@ class StoreScreenshotDeviceTest {
                 temp.delete()
             }
             instrumentation.runOnMainSync {
+                store.toggleFavorite(docs[0].id)
                 val samples=listOf(
                     "Идеи для проекта\nУточнить дизайн и подготовить презентацию.",
                     "Рабочая встреча\nСогласовать план работ и сроки.",
@@ -114,6 +115,11 @@ class StoreScreenshotDeviceTest {
             ActivityScenario.launch(MainActivity::class.java).use {
                 assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),12000))
                 capture("01-library")
+                click("Избранное")
+                assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),6000))
+                assertTrue(device.wait(Until.gone(By.text(fixtures[1].first)),6000))
+                click("Все")
+                assertTrue(device.wait(Until.hasObject(By.text(fixtures[1].first)),6000))
                 click(fixtures[0].first)
                 Thread.sleep(1800)
                 device.click(device.displayWidth/2,device.displayHeight/2)
@@ -122,6 +128,12 @@ class StoreScreenshotDeviceTest {
                 device.pressBack()
                 click("Инструменты")
                 capture("03-pdf-tools")
+                for(label in listOf("Объединить PDF","Разделить PDF","Организовать страницы","Сохранить открытый PDF","Заполнить форму","Подписать от руки","Установить пароль","Печать PDF")) {
+                    click(label)
+                    assertTrue(device.wait(Until.hasObject(By.text(if(label=="Объединить PDF") "Выбрать PDF-файлы" else "Выбрать PDF")),6000))
+                    device.pressBack()
+                    assertTrue(device.wait(Until.hasObject(By.text("Управление PDF")),6000))
+                }
                 device.pressBack()
                 click("Сканер")
                 assertTrue(device.wait(Until.hasObject(By.text("Из галереи")),12000))
@@ -147,6 +159,10 @@ class StoreScreenshotDeviceTest {
                 click("Закрыть")
                 click("Заметки")
                 capture("05-notes")
+                click("Идеи для проекта")
+                assertTrue(device.wait(Until.hasObject(By.text("Заметка")),8000))
+                device.pressBack()
+                assertTrue(device.wait(Until.hasObject(By.text("Новая заметка")),8000))
                 device.pressBack()
                 click("Выбрать")
                 click(fixtures[0].first)

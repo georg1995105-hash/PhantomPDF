@@ -405,10 +405,12 @@ fun ScannerScreen(onBack: () -> Unit, onSaved: (Uri) -> Unit = {}, onDetail: (Bo
             previewLoading=false
         }
     }
-    SideEffect { onDetail(liveCamera||pages.isNotEmpty()||busy||confirmExit||pendingName!=null||galleryFromCamera||error!=null||(!entryHandled&&hasCamera)) }
+    var captureBusy by remember(liveCamera){mutableStateOf(false)}
+    SideEffect { onDetail(captureBusy||pages.isNotEmpty()||busy||confirmExit||pendingName!=null||galleryFromCamera||error!=null||(!entryHandled&&hasCamera)) }
     if(liveCamera){
         LiveScannerCamera(
             auto=autoCapture,
+            onCaptureBusy={captureBusy=it},
             onAutoChange={autoCapture=it},
             pageCount=pages.size,
             onBack={liveCamera=false;if(pages.isEmpty())onBack()},

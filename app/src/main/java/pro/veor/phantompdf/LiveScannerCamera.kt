@@ -123,7 +123,8 @@ internal fun LiveScannerCamera(
     onBack:()->Unit,
     onSystemCamera:()->Unit,
     onGallery:()->Unit,
-    onCaptured:(File)->Unit
+    onCaptured:(File)->Unit,
+    onCaptureBusy:(Boolean)->Unit = {}
 ){
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current
@@ -138,6 +139,7 @@ internal fun LiveScannerCamera(
     val onBackCurrent by rememberUpdatedState(onBack)
     val captured=remember{AtomicBoolean(false)}
     var busy by remember{mutableStateOf(false)}
+    SideEffect { onCaptureBusy(busy) }
     var status by remember{mutableStateOf("Подключаем камеру…")}
     var failed by remember{mutableStateOf(false)}
     val autoCurrent by rememberUpdatedState(auto)
