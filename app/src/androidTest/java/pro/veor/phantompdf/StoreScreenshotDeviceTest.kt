@@ -129,10 +129,19 @@ class StoreScreenshotDeviceTest {
                 assertTrue("Reader toolbar not visible",device.wait(Until.hasObject(By.desc("Увеличить масштаб")),8000))
                 capture("02-reader")
                 device.pressBack()
+                assertTrue("Return to library before opening tools",device.wait(Until.hasObject(By.text("Открыть PDF")),10000))
                 click("Инструменты")
+                assertTrue("Tools landing screen",device.wait(Until.hasObject(By.text("Управление PDF")),10000))
                 fun tileBounds(text:String):android.graphics.Rect {
-                    val node=checkNotNull(device.findObject(By.text(text)))
-                    return generateSequence(node){it.parent}.first { it.isClickable }.visibleBounds
+                    fun diagnostics():String {
+                        val bytes=java.io.ByteArrayOutputStream()
+                        device.dumpWindowHierarchy(bytes)
+                        return bytes.toString("UTF-8").take(26000)
+                    }
+                    val node=device.wait(Until.findObject(By.text(text)),10000)
+                        ?: error("Missing tool label '$text': "+diagnostics())
+                    return (generateSequence(node){it.parent}.firstOrNull { it.isClickable }
+                        ?: error("Missing clickable surface for '$text': "+diagnostics())).visibleBounds
                 }
                 val left=tileBounds("Организовать страницы");val right=tileBounds("Сохранить открытый PDF")
                 assertEquals("Tools row: tops",left.top,right.top)
