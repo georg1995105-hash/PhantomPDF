@@ -1,8 +1,9 @@
 {
-  "versionCode": 15,
-  "versionName": "3.0.2",
-  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-3.0.2.apk",
-  "sha256": "54d351ed1b1769bd4059ca8a9727f39fb272291253f063e85e817f41f0e9a831",
-  "size": 43555917,
-  "notes": "PDF Pro: выбор нескольких документов, удаление с отменой, улучшенный автономный сканер с автоматическим определением границ, офисные форматы и PDF-инструменты. Исправлена проверка обновлений. Без встроенной оплаты."
+  "versionCode": 16,
+  "versionName": "3.1.0",
+  "apkUrl": "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/releases/Phantom-PDF-3.1.0.apk",
+  "sha256": "6c71f70b27dc98cdb9505666d62991e4dd82e0677652397df57a5346d9dda1a4",
+  "size": 43576621,
+  "notes": "Новый дизайн Graphite Modern: документы, сканер, инструменты PDF и заметки. Адаптация для телефона и планшета, быстрый переход между разделами.",
+  "sourceCommit": "4605115522669746f39e2be7a826e23f0f9014be"
 }
