@@ -21,6 +21,14 @@ import androidx.camera.view.PreviewView
 import androidx.camera.view.TransformExperimental
 import androidx.camera.view.transform.CoordinateTransform
 import androidx.camera.view.transform.ImageProxyTransformFactory
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -115,7 +123,8 @@ internal fun LiveScannerCamera(
     onBack:()->Unit,
     onSystemCamera:()->Unit,
     onGallery:()->Unit,
-    onCaptured:(File)->Unit
+    onCaptured:(File)->Unit,
+    onCaptureBusy:(Boolean)->Unit = {}
 ){
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current
@@ -130,6 +139,7 @@ internal fun LiveScannerCamera(
     val onBackCurrent by rememberUpdatedState(onBack)
     val captured=remember{AtomicBoolean(false)}
     var busy by remember{mutableStateOf(false)}
+    SideEffect { onCaptureBusy(busy) }
     var status by remember{mutableStateOf("Подключаем камеру…")}
     var failed by remember{mutableStateOf(false)}
     val autoCurrent by rememberUpdatedState(auto)
@@ -313,21 +323,16 @@ internal fun LiveScannerCamera(
             executor.shutdownNow()
         }
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-        Row(Modifier.height(56.dp),verticalAlignment=Alignment.CenterVertically){
-            TextButton(enabled=!busy,onClick={active.set(false);onBack()}){Text("‹ Назад")}
-            Text("Сканирование",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-            if(pageCount>0)Text("$pageCount/50",style=MaterialTheme.typography.labelMedium)
-            if(camera?.cameraInfo?.hasFlashUnit()==true)
-                TextButton(enabled=!busy,onClick={
-                    val next=!torch
-                    runCatching{camera?.cameraControl?.enableTorch(next)}
-                    torch=next
-                }){Text(if(torch)"Свет: вкл." else "Свет: выкл.")}
-        }
-        Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black).clipToBounds(),contentAlignment=Alignment.Center){
-            if(failed)Text(status,color=Color.White)
-            else {
+    val colors=MaterialTheme.colorScheme
+    val frameColor=colors.primary
+    DisposableEffect(camera,lifecycle){
+        val state=camera?.cameraInfo?.torchState
+        val observer=androidx.lifecycle.Observer<Int>{torch=it==androidx.camera.core.TorchState.ON}
+        state?.observe(lifecycle,observer);onDispose{state?.removeObserver(observer)}
+    }
+    val finder:@Composable (Modifier)->Unit={ place ->
+        Box(place.clip(RoundedCornerShape(16.dp)).background(Color.Black),contentAlignment=Alignment.Center){
+            if(failed)Text(status,color=Color.White) else {
                 AndroidView(factory={previewView},modifier=Modifier.fillMaxSize().onSizeChanged{previewSize=it})
                 if(outline.size==4)Canvas(Modifier.fillMaxSize()){
                     val path=Path().apply{
@@ -335,26 +340,46 @@ internal fun LiveScannerCamera(
                         outline.drop(1).forEach{lineTo(it.x,it.y)}
                         close()
                     }
-                    val accent=if(outlineReady)Color(0xff34d399) else Color(0xff8dccff)
+                    val accent=frameColor.copy(alpha=if(outlineReady)1f else .76f)
                     drawPath(path,accent.copy(alpha=.13f))
                     drawPath(path,accent,style=Stroke(width=2.5.dp.toPx()))
                     outline.forEach{drawCircle(accent,radius=4.dp.toPx(),center=it)}
                 }
+                if(capture!=null&&outline.size!=4)Box(Modifier.fillMaxWidth(.78f).fillMaxHeight(.76f).border(1.dp,frameColor.copy(alpha=.65f),RoundedCornerShape(12.dp)))
             }
             if(busy)CircularProgressIndicator()
         }
-        // Reserve two lines so changing the status never resizes/rebinds the live preview.
-        Box(Modifier.fillMaxWidth().height(46.dp),contentAlignment=Alignment.CenterStart){
-            Text(status,style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
+    }
+    val deck:@Composable ()->Unit={
+        Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
+            if(!failed){
+                Box(Modifier.fillMaxWidth().height(46.dp),contentAlignment=Alignment.Center){Text(status,style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)}
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Text("Автосъёмка",Modifier.weight(1f));Switch(checked=auto&&analyserReady,onCheckedChange=onAutoChange,enabled=!busy&&analyserReady)}
+            }else TextButton(enabled=!busy,onClick={active.set(false);onSystemCamera()}){Text("Системная камера")}
+            Row(Modifier.fillMaxWidth().padding(vertical=4.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                FilledTonalButton(enabled=!busy,onClick={active.set(false);onGallery()},shape=RoundedCornerShape(12.dp),contentPadding=PaddingValues(horizontal=10.dp)){Text("Из галереи")}
+                val ink=if(!busy&&capture!=null)frameColor else colors.outline
+                IconButton(enabled=!busy&&capture!=null,onClick={takePhoto()},modifier=Modifier.size(62.dp).border(2.dp,ink,CircleShape).semantics{contentDescription="Снять"}){Box(Modifier.size(48.dp).background(ink,CircleShape))}
+                FilledTonalButton(enabled=!busy&&pageCount>0,onClick={active.set(false);onBack()},shape=RoundedCornerShape(12.dp),contentPadding=PaddingValues(horizontal=10.dp)){Text("Готово")}
+            }
         }
-        if(!failed)Row(verticalAlignment=Alignment.CenterVertically){
-            Text(if(auto) "Автосъёмка" else "Ручная съёмка",Modifier.weight(1f))
-            Switch(checked=auto,onCheckedChange=onAutoChange,enabled=!busy&&analyserReady)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter){
+        val side=maxWidth>=580.dp&&maxWidth>maxHeight
+        Column(Modifier.widthIn(max=1060.dp).fillMaxSize().padding(horizontal=16.dp,vertical=4.dp)){
+            Row(Modifier.fillMaxWidth().height(52.dp),verticalAlignment=Alignment.CenterVertically){
+                IconButton(enabled=!busy,onClick={active.set(false);onBack()}){Icon(Icons.Default.ArrowBack,"Назад")}
+                Text("Сканер",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall)
+                if(pageCount>0)Text("$pageCount/50",style=MaterialTheme.typography.labelMedium)
+                if(camera?.cameraInfo?.hasFlashUnit()==true){
+                    val label=if(torch)"Выключить подсветку" else "Включить подсветку"
+                    IconToggleButton(checked=torch,enabled=!busy,onCheckedChange={next->runCatching{camera?.cameraControl?.enableTorch(next)};Unit},modifier=Modifier.semantics{contentDescription=label}){
+                        val ink=if(torch)frameColor else colors.onSurfaceVariant
+                        Canvas(Modifier.size(22.dp)){val w=size.width;val h=size.height;val bolt=Path().apply{moveTo(.60f*w,.04f*h);lineTo(.20f*w,.55f*h);lineTo(.46f*w,.55f*h);lineTo(.40f*w,.95f*h);lineTo(.82f*w,.43f*h);lineTo(.56f*w,.43f*h);close()};drawPath(bolt,ink,style=Stroke(1.7.dp.toPx()))}
+                    }
+                }
+            }
+            if(side)Row(Modifier.fillMaxWidth().weight(1f),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)){finder(Modifier.weight(1f).fillMaxHeight());Box(Modifier.width(268.dp)){deck()}}else{finder(Modifier.fillMaxWidth().weight(1f));deck()}
         }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            FilledTonalButton(enabled=!busy,onClick={active.set(false);onGallery()},modifier=Modifier.weight(1f)){Text("Из галереи")}
-            Button(enabled=!busy&&capture!=null,onClick={takePhoto()},modifier=Modifier.weight(1f)){Text("Снять")}
-        }
-        if(failed)TextButton(enabled=!busy,onClick={active.set(false);onSystemCamera()},modifier=Modifier.fillMaxWidth()){Text("Системная камера")}
     }
 }

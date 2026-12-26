@@ -52,7 +52,7 @@ private fun Context.noteToast(message: String) = Toast.makeText(this, message, T
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NotesScreen(store: NotesStore, onBack: () -> Unit, openId: String? = null, onOpened: () -> Unit = {}) {
+fun NotesScreen(store: NotesStore, onBack: () -> Unit, openId: String? = null, onOpened: () -> Unit = {}, onDetail: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
@@ -63,6 +63,7 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit, openId: String? = null, o
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    SideEffect { onDetail(selected != null || busy) }
     val snackbar = remember { SnackbarHostState() }
     fun show(message: String) { scope.launch { snackbar.showSnackbar(message) } }
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -137,6 +138,7 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit, openId: String? = null, o
             } else {
                 Text("Заметки", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = { search = true }) { Icon(Icons.Default.Search, "Поиск заметок") }
+                IconButton(onClick={menu=true},enabled=!busy && store.readable){ Icon(Icons.Default.MoreVert,"Экспорт и импорт") }
             }
         }
         val items = store.notes.filter { it.text.contains(query, true) || it.attachments.any { a -> a.name.contains(query,true) } }
@@ -145,38 +147,28 @@ fun NotesScreen(store: NotesStore, onBack: () -> Unit, openId: String? = null, o
             Text(if (!store.readable) "Не удалось прочитать заметки" else if (query.isNotBlank()) "Ничего не найдено" else "Нет заметок", color = colors.onSurfaceVariant)
         } else LazyVerticalGrid(columns = GridCells.Adaptive(330.dp), modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
             items(items, key = { it.id }) { note ->
-                Card(onClick = { keyboard?.hide(); selected = note.id }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = colors.surface), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (NoteJson.looksLikeJson(note.text)) {
-                            Text("{} JSON", color = colors.primary, style = MaterialTheme.typography.labelMedium)
-                            val preview = remember(note.text, colors) { jsonPreview(note.text, colors.background.luminance() < .45f) }
-                            Text(preview, Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(colors.background).padding(10.dp),
-                                fontFamily = FontFamily.Monospace, maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                        } else if(note.text.isNotBlank()) {
-                            val isLink = android.util.Patterns.WEB_URL.matcher(note.text.trim()).matches()
-                            Text(note.text, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
-                                color = if (isLink) colors.primary else colors.onSurface,
-                                textDecoration = if (isLink) TextDecoration.Underline else TextDecoration.None)
+                Card(onClick={ keyboard?.hide(); selected=note.id }, shape=RoundedCornerShape(14.dp), modifier=Modifier.fillMaxWidth(), border=BorderStroke(1.dp,colors.outlineVariant), colors=CardDefaults.cardColors(containerColor=colors.surfaceContainer)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal=15.dp, vertical=13.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                        val isJson=remember(note.text){NoteJson.looksLikeJson(note.text)}
+                        val lines=remember(note.text){ note.text.lineSequence().map{it.trim()}.filter{it.isNotEmpty()}.take(4).toList() }
+                        val title=if(isJson) "JSON" else lines.firstOrNull() ?: note.attachments.firstOrNull()?.name.orEmpty()
+                        val isLink=remember(title){ title.length in 1..2048 && android.util.Patterns.WEB_URL.matcher(title).matches() }
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Text(title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis,color=if(isLink) colors.primary else colors.onSurface,textDecoration=if(isLink) TextDecoration.Underline else TextDecoration.None)
+                            if(note.pinned){ Spacer(Modifier.width(8.dp)); Icon(painterResource(R.drawable.ic_pin_filled),"Закреплено",Modifier.size(17.dp),tint=colors.primary) }
                         }
-                        if(note.attachments.isNotEmpty()) {
-                            Text("📎  ${note.attachments.joinToString(", ") { it.name }}", maxLines=2, overflow=TextOverflow.Ellipsis, color=colors.primary,style=MaterialTheme.typography.bodySmall)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(dateLabel(note.modified), Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                            if (note.pinned) Icon(painterResource(R.drawable.ic_pin_filled), "Закреплено", Modifier.size(15.dp), tint = colors.primary)
-                        }
+                        if(isJson){ val preview=remember(note.text,colors){jsonPreview(note.text,colors.background.luminance()<.45f)}; Text(preview,fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall,maxLines=3,overflow=TextOverflow.Ellipsis) }
+                        else if(lines.size>1) Text(lines.drop(1).joinToString(" "),style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        if(note.attachments.isNotEmpty()){ val names=if(lines.isEmpty()) note.attachments.drop(1) else note.attachments; if(names.isNotEmpty()) Text(names.take(3).joinToString(", "){it.name},style=MaterialTheme.typography.bodySmall,color=colors.primary,maxLines=1,overflow=TextOverflow.Ellipsis) }
+                        Text(dateLabel(note.modified),style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
                     }
                 }
             }
         }
         SnackbarHost(snackbar)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { keyboard?.hide(); draftCreated = System.currentTimeMillis(); selected = Note(created = draftCreated).id },
-                modifier = Modifier.weight(1f).height(54.dp), enabled = store.readable && !busy, shape = RoundedCornerShape(14.dp)) {
-                Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("Новая заметка")
-            }
-            NoteActionButton("Экспорт и импорт", onClick = { menu = true }, enabled = !busy && store.readable) { Icon(Icons.Default.MoreVert, null) }
+        Box(Modifier.fillMaxWidth().padding(vertical=10.dp), contentAlignment=Alignment.CenterEnd) {
+            Button(onClick={ keyboard?.hide(); draftCreated=System.currentTimeMillis(); selected=Note(created=draftCreated).id }, enabled=store.readable && !busy, shape=RoundedCornerShape(14.dp), modifier=Modifier.heightIn(min=50.dp), contentPadding=PaddingValues(horizontal=18.dp, vertical=10.dp)) { Icon(Icons.Default.Add,null,Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text("Новая заметка") }
         }
     }
     if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, containerColor = colors.surfaceContainerHigh) {

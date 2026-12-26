@@ -21,17 +21,19 @@ if [[ "${SCREENSHOTS_ONLY:-0}" == 1 ]]; then
   adb shell am broadcast -a com.android.systemui.demo -e command enter || true
   adb shell am broadcast -a com.android.systemui.demo -e command clock -e hhmm 0941 || true
   adb shell am broadcast -a com.android.systemui.demo -e command battery -e level 100 -e plugged false || true
+  # Scope the locale to this synthetic installation; never change user/system locale.
+  adb shell cmd locale set-app-locales pro.veor.phantompdf --user 0 --locales ru-RU
   adb shell am force-stop pro.veor.phantompdf
   timeout 240 adb shell am instrument -w -r -e class pro.veor.phantompdf.StoreScreenshotDeviceTest -e storeScreenshots true pro.veor.phantompdf.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/store-screenshots.log" 2>&1
   cat "$RUNNER_TEMP/store-screenshots.log"
   grep -E 'OK \(1 test\)' "$RUNNER_TEMP/store-screenshots.log"
   mkdir -p "$RUNNER_TEMP/store-screenshots"
   adb pull /sdcard/Android/data/pro.veor.phantompdf/files/store-screenshots/. "$RUNNER_TEMP/store-screenshots/"
-  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' | wc -l)" -eq 6
-  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' -exec sha256sum {} + | cut -d' ' -f1 | sort -u | wc -l)" -eq 6
+  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' | wc -l)" -eq 9
+  test "$(find "$RUNNER_TEMP/store-screenshots" -type f -name '*.png' -exec sha256sum {} + | cut -d' ' -f1 | sort -u | wc -l)" -eq 9
   adb shell wm size reset
   adb shell wm density reset
-  echo "PASS: 6 distinct, rendered RuStore screenshots"
+  echo "PASS: 9 distinct, rendered RuStore screenshots"
   exit 0
 fi
 run_tests() {
@@ -84,12 +86,19 @@ install_checked "$OLD_APK"
 adb shell am start -W -n pro.veor.phantompdf/.MainActivity
 sleep 2
 adb shell pidof pro.veor.phantompdf
+# Seed the previous *signed* app through its normal Android share receiver.
+# Only synthetic content in this isolated emulator, no data reset between installs.
+export PDF_UPGRADE_FIXTURE="GraphiteNote${VERSION_CODE}"
+adb shell am start -W -a android.intent.action.SEND -t text/plain -n pro.veor.phantompdf/.ShareToNotes --es android.intent.extra.TEXT "$PDF_UPGRADE_FIXTURE"
+python3 tests/upgrade-note-ui.py seed
+adb shell am force-stop pro.veor.phantompdf
 install_checked "$APK"
 adb shell dumpsys package pro.veor.phantompdf | grep -F "versionCode=${VERSION_CODE:?Missing target versionCode} "
 adb shell am start -W -n pro.veor.phantompdf/.MainActivity
 sleep 3
 adb shell pidof pro.veor.phantompdf
-echo "PASS: signed $OLD_VERSION -> $VERSION upgrade and startup on Android 17"
+python3 tests/upgrade-note-ui.py verify
+echo "PASS: signed $OLD_VERSION -> $VERSION kept the original note and its pin on Android 17"
 
 if [[ -n "${RUSTORE_CANDIDATE:-}" ]]; then
   install_checked "$RUSTORE_CANDIDATE"

@@ -46,7 +46,7 @@ class StoreScreenshotDeviceTest {
         instrumentation.runOnMainSync {
             store=Store(context)
             notes=NotesStore(context)
-            store.setThemeMode("navy")
+            store.setThemeMode("modern")
             store.updateTrimWhiteMargins(false)
         }
         val docs=mutableListOf<Document>()
@@ -67,6 +67,7 @@ class StoreScreenshotDeviceTest {
                 temp.delete()
             }
             instrumentation.runOnMainSync {
+                store.toggleFavorite(docs[0].id)
                 val samples=listOf(
                     "Идеи для проекта\nУточнить дизайн и подготовить презентацию.",
                     "Рабочая встреча\nСогласовать план работ и сроки.",
@@ -113,18 +114,56 @@ class StoreScreenshotDeviceTest {
             }
             ActivityScenario.launch(MainActivity::class.java).use {
                 assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),12000))
+                assertEquals("Screenshot configuration", "ru",context.resources.configuration.locales[0].language)
+                val month=java.text.SimpleDateFormat("MMM",java.util.Locale.forLanguageTag("ru-RU")).format(java.util.Date()).trimEnd('.').take(3)
+                assertTrue("Russian date missing from document metadata",device.wait(Until.hasObject(By.textContains(month)),6000))
                 capture("01-library")
+                click("Избранное")
+                assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),6000))
+                assertTrue(device.wait(Until.gone(By.text(fixtures[1].first)),6000))
+                click("Все")
+                assertTrue(device.wait(Until.hasObject(By.text(fixtures[1].first)),6000))
                 click(fixtures[0].first)
                 Thread.sleep(1800)
                 device.click(device.displayWidth/2,device.displayHeight/2)
                 assertTrue("Reader toolbar not visible",device.wait(Until.hasObject(By.desc("Увеличить масштаб")),8000))
                 capture("02-reader")
                 device.pressBack()
-                click("PDF-инструменты")
+                assertTrue("Return to library before opening tools",device.wait(Until.hasObject(By.text("Открыть PDF")),10000))
+                click("Инструменты")
+                assertTrue("Tools landing screen",device.wait(Until.hasObject(By.text("Управление PDF")),10000))
+                fun tileBounds(text:String):android.graphics.Rect {
+                    fun diagnostics():String {
+                        val bytes=java.io.ByteArrayOutputStream()
+                        device.dumpWindowHierarchy(bytes)
+                        return bytes.toString("UTF-8").take(26000)
+                    }
+                    val node=device.wait(Until.findObject(By.text(text)),10000)
+                        ?: error("Missing tool label '$text': "+diagnostics())
+                    return (generateSequence(node){it.parent}.firstOrNull { it.isClickable }
+                        ?: error("Missing clickable surface for '$text': "+diagnostics())).visibleBounds
+                }
+                val left=tileBounds("Организовать страницы");val right=tileBounds("Сохранить открытый PDF")
+                assertEquals("Tools row: tops",left.top,right.top)
+                assertEquals("Tools row: bottoms",left.bottom,right.bottom)
                 capture("03-pdf-tools")
+                for(label in listOf("Объединить PDF","Разделить PDF","Организовать страницы","Сохранить открытый PDF","Заполнить форму","Подписать от руки","Установить пароль","Печать PDF")) {
+                    click(label)
+                    assertTrue(device.wait(Until.hasObject(By.text(if(label=="Объединить PDF") "Выбрать PDF-файлы" else "Выбрать PDF")),6000))
+                    device.pressBack()
+                    assertTrue(device.wait(Until.hasObject(By.text("Управление PDF")),6000))
+                }
                 device.pressBack()
                 click("Сканер")
                 assertTrue(device.wait(Until.hasObject(By.text("Из галереи")),12000))
+                assertTrue("Real CameraX capture was never ready", device.wait(Until.hasObject(By.desc("Снять").enabled(true)),20000))
+                for(label in listOf("Документы","Инструменты","Заметки"))
+                    assertTrue("Idle scanner lost its bottom tab: "+label,device.wait(Until.hasObject(By.text(label)),6000))
+                capture("04a-scanner-live")
+                click("Инструменты")
+                assertTrue(device.wait(Until.hasObject(By.text("Управление PDF")),6000))
+                click("Сканер")
+                assertTrue(device.wait(Until.hasObject(By.desc("Снять").enabled(true)),20000))
                 // Feed a fictional photographed document through the real gallery
                 // import contract. No screenshots are fabricated or composited.
                 writeDemoPhoto(scanInput)
@@ -145,6 +184,10 @@ class StoreScreenshotDeviceTest {
                 click("Закрыть")
                 click("Заметки")
                 capture("05-notes")
+                click("Идеи для проекта")
+                assertTrue(device.wait(Until.hasObject(By.text("Заметка")),8000))
+                device.pressBack()
+                assertTrue(device.wait(Until.hasObject(By.text("Новая заметка")),8000))
                 device.pressBack()
                 click("Выбрать")
                 click(fixtures[0].first)
@@ -152,6 +195,25 @@ class StoreScreenshotDeviceTest {
                 assertTrue(device.wait(Until.hasObject(By.text("Выбрано: 2")),8000))
                 capture("06-selection")
                 device.pressBack()
+                try {
+                    device.setOrientationNatural()
+                    device.executeShellCommand("wm size 1200x1920")
+                    device.executeShellCommand("wm density 240")
+                    assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),15000))
+                    device.waitForIdle()
+                    assertTrue("Portrait tablet expected",device.displayWidth < device.displayHeight)
+                    capture("07-tablet-portrait")
+                    device.setOrientationLeft()
+                    device.waitForIdle()
+                    assertTrue(device.wait(Until.hasObject(By.text(fixtures[0].first)),15000))
+                    assertTrue("Landscape tablet expected",device.displayWidth > device.displayHeight)
+                    capture("08-tablet-wide")
+                } finally {
+                    device.setOrientationNatural()
+                    device.executeShellCommand("wm size 1080x1920")
+                    device.executeShellCommand("wm density 420")
+                    device.unfreezeRotation()
+                }
             }
         } finally {
             scanInput.delete()
