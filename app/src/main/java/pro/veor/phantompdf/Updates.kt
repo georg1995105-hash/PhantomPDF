@@ -28,7 +28,7 @@ import java.net.URL
 import java.security.MessageDigest
 
 private const val BASE = "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/"
-private const val MAX_APK_BYTES = 64L * 1024 * 1024
+
 
 data class UpdateInfo(val code: Long, val name: String, val url: String, val sha: String, val bytes: Long, val notes: String)
 
@@ -58,6 +58,9 @@ class Updates(private val context: Context) {
 
     private fun connection(url: String): HttpURLConnection {
         require(url.startsWith(BASE)) { "Недопустимый адрес обновления" }
+        return openAllowed(url)
+    }
+    private fun openAllowed(url:String):HttpURLConnection {
         val c=URL(url).openConnection() as HttpURLConnection
         c.instanceFollowRedirects=false
         c.connectTimeout=10000
@@ -67,8 +70,29 @@ class Updates(private val context: Context) {
         c.setRequestProperty("Cache-Control","no-cache")
         return c
     }
+    private fun manifestConnection():HttpURLConnection {
+        val query="?check="+System.currentTimeMillis()/60000L
+        val v2=connection(BASE+"ota-v2.json"+query)
+        try {
+            if(v2.responseCode!=HttpURLConnection.HTTP_NOT_FOUND) return v2
+        } catch(e:Exception) { v2.disconnect();throw e }
+        v2.disconnect()
+        return connection(BASE+"ota.json"+query)
+    }
+    private fun apkConnection(info:UpdateInfo):HttpURLConnection {
+        require(PdfApkRoute.accepts(info.name,info.url,info.bytes))
+        if(info.url==PdfApkRoute.raw(info.name)) return connection(info.url)
+        val origin=openAllowed(info.url)
+        try {
+            if(origin.responseCode !in setOf(301,302,303,307,308)) return origin
+            val location=origin.getHeaderField("Location") ?: error("Нет адреса APK")
+            require(PdfApkRoute.acceptsAssetRedirect(location)) { "Недопустимый адрес файла обновления" }
+            origin.disconnect()
+            return openAllowed(location) // no forwarded authorization, no automatic redirects
+        } catch(e:Exception) { origin.disconnect();throw e }
+    }
     suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
-        val c=connection(BASE+"ota.json?check="+System.currentTimeMillis()/60000L)
+        val c=manifestConnection()
         try {
             check(c.responseCode==200) { "Сервер обновлений недоступен" }
             val raw=c.inputStream.use { input ->
@@ -90,8 +114,8 @@ class Updates(private val context: Context) {
             val url=o.getString("apkUrl")
             val sha=o.getString("sha256").lowercase()
             val size=o.getLong("size")
-            require(url==BASE+"releases/Phantom-PDF-$name.apk")
-            require(sha.matches(Regex("[a-f0-9]{64}")) && size in 1..MAX_APK_BYTES)
+            require(PdfApkRoute.accepts(name,url,size))
+            require(sha.matches(Regex("[a-f0-9]{64}")))
             UpdateInfo(code,name,url,sha,size,o.optString("notes","").take(4000))
         } finally { c.disconnect() }
     }
@@ -104,10 +128,12 @@ class Updates(private val context: Context) {
     suspend fun download(info: UpdateInfo, progress: (Float)->Unit): File = withContext(Dispatchers.IO) {
         require(info.code>installedCode)
         val dir=File(context.cacheDir,"updates").apply { mkdirs() }
+        require(PdfApkRoute.accepts(info.name,info.url,info.bytes))
+        require(PdfApkRoute.canStage(dir.usableSpace,info.bytes,2)) { "Недостаточно места для загрузки и установки" }
         val temp=File.createTempFile("download-", ".apk",dir)
         val final=File(dir,"Phantom-PDF-${info.name}.apk")
         val digest=MessageDigest.getInstance("SHA-256")
-        val c=connection(info.url)
+        val c=try { apkConnection(info) } catch(e:Exception) { temp.delete();throw e }
         try {
             check(c.responseCode==200) { "Не удалось скачать обновление" }
             val length=c.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
