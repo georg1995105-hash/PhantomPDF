@@ -111,11 +111,12 @@ def fetch_baseline(url,h,n,path):
     require_hosted(False)
     match=re.fullmatch(re.escape(BASE)+r"v([0-9]+\.[0-9]+\.[0-9]+)/Phantom-PDF-\1\.apk",url)
     require(bool(match),"baseline URL outside exact release")
-    require(type(n) is int and 0<n<=MAX and shutil.disk_usage(Path(path).parent).free>=n+64*1024*1024,"invalid baseline disk budget")
+    require(type(n) is int and 0<n<=MAX,"invalid baseline size")
     path=Path(path)
     if path.exists():
         require(path.is_file() and not path.is_symlink() and path.stat().st_size==n and digest(path)==h,"existing baseline differs")
         return
+    require(shutil.disk_usage(path.parent).free>=n+64*1024*1024,"insufficient baseline disk budget")
     with tempfile.TemporaryDirectory(dir=path.parent) as d:
         part=Path(d)/"baseline.part"
         with build_opener(AssetRedirect(url)).open(url,timeout=60) as response,part.open("xb") as out:
