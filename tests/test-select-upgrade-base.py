@@ -42,5 +42,11 @@ class UpgradeBaseTest(unittest.TestCase):
                 upgrade.select(dict(self.stable, **patch), 16, "3.0.3")
 
 
+    def test_exact_v2_upgrade_asset_and_bound(self):
+        v=dict(self.stable,apkUrl="https://github.com/georg1995105-hash/PhantomPDF/releases/download/v3.0.2/Phantom-PDF-3.0.2.apk",size=2_000_000_000)
+        self.assertEqual(upgrade.validated(v)[4],2_000_000_000)
+        for bad in (dict(v,size=2_000_000_001),dict(v,apkUrl=v["apkUrl"]+"?other"),dict(v,apkUrl=v["apkUrl"].replace("PhantomPDF","other"))):
+            with self.assertRaises(ValueError):upgrade.validated(bad)
+
 if __name__ == "__main__":
     unittest.main()

@@ -63,8 +63,12 @@ if [ -f "$RUNNER_TEMP/previous-ota.json" ]; then
   cp "$RUNNER_TEMP/previous-ota.json" "$BASE_MANIFEST"
 else
   # Manual verification must use current production OTA, not the stale source copy.
-  curl -fsS --retry 3 --max-time 30 -H 'Cache-Control: no-cache' \
-    "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID" -o "$BASE_MANIFEST"
+  status=$(curl -sS --retry 3 --max-time 30 --max-filesize 65536 -H 'Cache-Control: no-cache' \
+    "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota-v2.json?run=$GITHUB_RUN_ID" -o "$BASE_MANIFEST" -w '%{http_code}')
+  if [ "$status" = 404 ]; then
+    curl -fsS --retry 3 --max-time 30 --max-filesize 65536 -H 'Cache-Control: no-cache' \
+      "https://raw.githubusercontent.com/georg1995105-hash/PhantomPDF/main/ota.json?run=$GITHUB_RUN_ID" -o "$BASE_MANIFEST"
+  else test "$status" = 200; fi
 fi
 python3 tests/select-upgrade-base.py "$BASE_MANIFEST" "$VERSION_CODE" "$VERSION" \
   > "$RUNNER_TEMP/upgrade-base.txt"
@@ -76,7 +80,11 @@ OLD_URL="${BASE[2]}"
 OLD_SHA="${BASE[3]}"
 OLD_SIZE="${BASE[4]}"
 OLD_APK="$RUNNER_TEMP/old-$OLD_VERSION.apk"
-curl -fsS --retry 3 --max-time 120 "$OLD_URL" -o "$OLD_APK"
+if [[ "$OLD_URL" == https://github.com/georg1995105-hash/PhantomPDF/releases/download/* ]]; then
+  python3 scripts/pdf_release_v2.py fetch-baseline "$OLD_URL" "$OLD_SHA" "$OLD_SIZE" "$OLD_APK"
+else
+  curl -fsS --retry 3 --max-time 120 "$OLD_URL" -o "$OLD_APK"
+fi
 test "$(stat -c %s "$OLD_APK")" -eq "$OLD_SIZE"
 echo "$OLD_SHA  $OLD_APK" | sha256sum -c -
 SDKBT="$ANDROID_HOME/build-tools/36.0.0"

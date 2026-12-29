@@ -21,11 +21,13 @@ def validated(m):
         raise ValueError("Invalid published versionCode")
     if not isinstance(name, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", name):
         raise ValueError("Invalid published versionName")
-    if url != BASE + "releases/Phantom-PDF-" + name + ".apk":
+    raw=BASE + "releases/Phantom-PDF-" + name + ".apk"
+    asset="https://github.com/georg1995105-hash/PhantomPDF/releases/download/v"+name+"/Phantom-PDF-"+name+".apk"
+    if url not in (raw, asset):
         raise ValueError("Unexpected published APK location")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise ValueError("Invalid published APK SHA-256")
-    if type(size) is not int or not 0 < size <= 64 * 1024 * 1024:
+    if type(size) is not int or not 0 < size <= (64 * 1024 * 1024 if url==raw else 2_000_000_000):
         raise ValueError("Invalid published APK size")
     return code, name, url, sha, size
 

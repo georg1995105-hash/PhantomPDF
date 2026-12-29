@@ -15,6 +15,12 @@ on:
         description: Release notes shown by the in-app updater
         required: true
         type: string
+      delivery:
+        description: Explicit delivery channel; legacy bootstrap must be published before assets-v2
+        required: true
+        type: choice
+        default: legacy
+        options: [legacy, assets-v2]
 
 permissions:
   contents: write
@@ -29,6 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
+      DELIVERY: ${{ inputs.delivery }}
       VERSION: ${{ inputs.version }}
       VERSION_CODE: ${{ inputs.version_code }}
       NOTES: ${{ inputs.notes }}
@@ -49,6 +56,8 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           git fetch origin main source
+          if [ "$DELIVERY" = assets-v2 ]; then python3 scripts/pdf_release_v2.py prepare; exit 0; fi
+          if git cat-file -e origin/main:ota-v2.json 2>/dev/null; then echo "::error::Retain the published legacy bootstrap after v2 migration"; exit 1; fi
           git show origin/main:ota.json > "$RUNNER_TEMP/previous-ota.json"
           python3 - <<'PYCODE'
           import json, os
@@ -127,7 +136,9 @@ jobs:
           "$SDKBT/apksigner" verify --verbose --print-certs "$APK"
           "$SDKBT/apksigner" verify --print-certs "$APK" | grep -iF '651b9c853eda8e7f37f334a42b2a1946ef308a59f2c9de4f53664b03ab4c0521'
           "$SDKBT/aapt" dump badging "$APK" | grep -F "package: name='pro.veor.phantompdf' versionCode='$VERSION_CODE' versionName='$VERSION'"
-          test "$(stat -c %s "$APK")" -lt 58766987
+          if [ "$DELIVERY" = assets-v2 ]; then
+            size=$(stat -c %s "$APK"); test "$size" -gt 0 && test "$size" -le 2000000000
+          else test "$(stat -c %s "$APK")" -lt 58766987; fi
           "$SDKBT/zipalign" -c -P 16 4 "$APK"
           "$SDKBT/aapt" dump permissions "$APK" | grep -F android.permission.CAMERA
           echo "APK=$APK" >> "$GITHUB_ENV"
@@ -154,7 +165,7 @@ jobs:
           git fetch origin source
           test "$(git rev-parse "origin/source^{tree}")" = "$(git rev-parse "$GITHUB_SHA^{tree}")"
       - name: Publish checked APK and OTA metadata to main
-        if: env.ALREADY_PUBLISHED != 'true'
+        if: env.ALREADY_PUBLISHED != 'true' && env.DELIVERY != 'assets-v2'
         run: |
           set -euo pipefail
           RELEASE_DIR="$RUNNER_TEMP/release-main"
@@ -193,6 +204,7 @@ jobs:
           git -C "$RELEASE_DIR" commit -m "Publish Phantom PDF $VERSION"
           git -C "$RELEASE_DIR" push origin main
       - name: Verify public APK and OTA metadata
+        if: env.DELIVERY != 'assets-v2'
         run: |
           set -euo pipefail
           if [ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]; then sdkmanager "build-tools;36.0.0"; fi
@@ -228,6 +240,7 @@ jobs:
           echo "Public APK or OTA metadata verification failed" >&2
           exit 1
       - name: Ensure GitHub release matches the exact verified public OTA APK
+        if: env.DELIVERY != 'assets-v2'
         run: |
           set -euo pipefail
           TAG="v$VERSION"
@@ -312,3 +325,6 @@ jobs:
           fi
           gh api "$API" --jq '.draft == false and .prerelease == false' | grep -Fx true
           verify_tag required
+      - name: Publish and verify the explicitly selected assets-v2 APK and metadata
+        if: env.DELIVERY == 'assets-v2'
+        run: python3 scripts/pdf_release_v2.py publish
