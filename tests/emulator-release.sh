@@ -83,7 +83,7 @@ OLD_APK="$RUNNER_TEMP/old-$OLD_VERSION.apk"
 if [[ "$OLD_URL" == https://github.com/georg1995105-hash/PhantomPDF/releases/download/* ]]; then
   python3 scripts/pdf_release_v2.py fetch-baseline "$OLD_URL" "$OLD_SHA" "$OLD_SIZE" "$OLD_APK"
 else
-  curl -fsS --retry 3 --max-time 120 "$OLD_URL" -o "$OLD_APK"
+  curl -fsS --retry 3 --max-time 120 --max-filesize "$OLD_SIZE" "$OLD_URL" -o "$OLD_APK"
 fi
 test "$(stat -c %s "$OLD_APK")" -eq "$OLD_SIZE"
 echo "$OLD_SHA  $OLD_APK" | sha256sum -c -

@@ -27,15 +27,23 @@ class PublisherContract(unittest.TestCase):
         with patch.object(v,"contents",side_effect=[self.old,None]):v.same_snapshot(p)
         with patch.object(v,"contents",side_effect=[self.old,self.v2]):
             with self.assertRaises(ValueError):v.same_snapshot(p)
+        written={"content":{"sha":"c"*40},"commit":{"sha":"d"*40}}
         with patch.object(v,"contents",return_value=self.old),patch.object(v,"gh") as gh:
-            self.assertFalse(v.rollback_if_own(p,m));gh.assert_not_called()
-        with patch.object(v,"contents",return_value=pointer(m,"c")),patch.object(v,"gh") as gh:
-            self.assertTrue(v.rollback_if_own(p,m))
+            self.assertFalse(v.rollback_if_own(p,m,written));gh.assert_not_called()
+        with patch.object(v,"contents",return_value=pointer(m,"c")),patch.object(v,"gh",return_value=[{"sha":"e"*40}]) as gh:
+            self.assertFalse(v.rollback_if_own(p,m,written));self.assertEqual(gh.call_count,1)
+        with patch.object(v,"contents",return_value=pointer(m,"c")),patch.object(v,"gh",side_effect=[[{"sha":"d"*40}],{}]) as gh:
+            self.assertTrue(v.rollback_if_own(p,m,written))
             self.assertEqual(gh.call_args.args[0:2],("contents/ota-v2.json","DELETE"))
             self.assertEqual(gh.call_args.args[2]["sha"],"c"*40)
-        with patch.object(v,"gh") as gh:
-            v.put_pointer(self.v2,metadata("3.1.3",19,37,False));self.assertEqual(gh.call_args.args[0:2],("contents/ota-v2.json","PUT"))
+        with patch.object(v,"gh",return_value=written) as gh:
+            self.assertEqual(v.put_pointer(self.v2,metadata("3.1.3",19,37,False)),written);self.assertEqual(gh.call_args.args[0:2],("contents/ota-v2.json","PUT"))
             self.assertEqual(gh.call_args.args[2]["sha"],self.v2["blob"])
+    def test_require_bootstrap_reader(self):
+        with patch.object(v,"cmd",side_effect=["old-code","old-updater"]):
+            with self.assertRaises(ValueError):v.known_bootstrap(v.decode(self.old))
+        with patch.object(v,"cmd",side_effect=["2_000_000_000L","ota-v2.json PdfApkRoute.accepts"]):
+            v.known_bootstrap(v.decode(self.old))
     def test_exact_stream(self):
         data=b"abcd"*300000;h=hashlib.sha256(data).hexdigest();out=io.BytesIO()
         class Bounded(io.BytesIO):

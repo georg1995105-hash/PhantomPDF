@@ -112,11 +112,19 @@ def fetch_baseline(url,h,n,path):
     match=re.fullmatch(re.escape(BASE)+r"v([0-9]+\.[0-9]+\.[0-9]+)/Phantom-PDF-\1\.apk",url)
     require(bool(match),"baseline URL outside exact release")
     require(type(n) is int and 0<n<=MAX and shutil.disk_usage(Path(path).parent).free>=n+64*1024*1024,"invalid baseline disk budget")
-    with build_opener(AssetRedirect(url)).open(url,timeout=60) as response,Path(path).open("xb") as out:
-        require(response.status==200,"baseline response not full")
-        length=response.headers.get("Content-Length")
-        require(length is None or length==str(n),"wrong baseline Content-Length")
-        exact_stream(response,out,n,h)
+    path=Path(path)
+    if path.exists():
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size==n and digest(path)==h,"existing baseline differs")
+        return
+    with tempfile.TemporaryDirectory(dir=path.parent) as d:
+        part=Path(d)/"baseline.part"
+        with build_opener(AssetRedirect(url)).open(url,timeout=60) as response,part.open("xb") as out:
+            require(response.status==200,"baseline response not full")
+            length=response.headers.get("Content-Length")
+            require(length is None or length==str(n),"wrong baseline Content-Length")
+            exact_stream(response,out,n,h)
+        require(not path.exists(),"baseline path changed")
+        os.link(part,path)  # exclusive local final name, same filesystem
 def verify_public(m):
     release(m,False);tag_source(m)
     tmp=Path(os.environ["RUNNER_TEMP"])
@@ -136,11 +144,15 @@ def verify_public(m):
 def put_pointer(previous,m):
     payload=dict(message="Publish verified PDF assets-v2 metadata",branch="main",content=base64.b64encode(encoded(m)).decode())
     if previous is not None:payload["sha"]=previous["blob"]
-    gh("contents/ota-v2.json","PUT",payload)
-def rollback_if_own(plan,m):
+    written=gh("contents/ota-v2.json","PUT",payload)
+    require(re.fullmatch(r"[a-f0-9]{40}",written["content"]["sha"]) and re.fullmatch(r"[a-f0-9]{40}",written["commit"]["sha"]),"missing exact pointer commit receipt")
+    return written
+def rollback_if_own(plan,m,written):
     now=contents("ota-v2.json",True)
     expected=base64.b64encode(encoded(m)).decode()
-    if now is None or now["raw"]!=expected:return False
+    if now is None or now["raw"]!=expected or now["blob"]!=written["content"]["sha"]:return False
+    last=gh("commits?path=ota-v2.json&sha=main&per_page=1")
+    if len(last)!=1 or last[0]["sha"]!=written["commit"]["sha"]:return False
     old=plan["previous"]
     if old is None:
         gh("contents/ota-v2.json","DELETE",dict(message="Rollback failed PDF v2 pointer",branch="main",sha=now["blob"]))
@@ -178,13 +190,15 @@ def publish():
     gh("releases/"+str(rid),"PATCH",{"draft":False})
     verify_public(m)
     same_snapshot(p)
+    written=None
     try:
-        put_pointer(p["previous"],m)
+        written=put_pointer(p["previous"],m)
         raw_pointer(m)
         require(contents("ota.json")==p["legacy"],"legacy bootstrap changed")
         release(m,False)  # same immutable asset already fully downloaded and verified
     except BaseException:
-        rollback_if_own(p,m)
+        if written is not None:rollback_if_own(p,m,written)
+        else:print("Pointer write outcome unknown; reconcile exact current pointer before retry",file=sys.stderr)
         raise
     print("verified exact v2 APK and pointer; legacy OTA untouched")
 if __name__=="__main__":
